@@ -34,7 +34,12 @@ Words you've used are saved in `~/.local/share/vboard-rs/learned.txt`.
 
 ## Building and installing
 
-Requires Rust, `libxkbcommon-devel` and a compositor with layer-shell (KWin 6).
+Requires a compositor with layer-shell (KWin 6). Building needs Rust 1.89 or newer, a C toolchain, `pkg-config` and the xkbcommon headers:
+
+```sh
+sudo dnf install cargo pkgconf-pkg-config libxkbcommon-devel     # Fedora
+sudo apt install cargo pkg-config libxkbcommon-dev               # Ubuntu / Debian
+```
 
 ```sh
 ./install/install.sh                # build, install to ~/.local, register as KWin's input method
