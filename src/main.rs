@@ -6,6 +6,7 @@ mod ipc;
 mod kde;
 mod keymap;
 mod layout;
+mod modifiers;
 mod predict;
 mod render;
 mod tray;

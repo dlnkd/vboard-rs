@@ -18,7 +18,8 @@ It was inspired by [vboard](https://github.com/archisman-panigrahi/vboard) but i
 |---|---|
 | Type a key | Left-click |
 | Shifted character | Right-click a key, or tap Shift first |
-| Modifiers | Shift/Ctrl/Alt/Super apply to the next key only (tap again to cancel) |
+| Modifiers | Tap Shift/Ctrl/Alt/Super once: applies to the next key only (tap again to cancel) |
+| Lock a modifier | Double-tap it (within KDE's double-click interval): stays on, shown with a bright ring, until tapped again |
 | Accept a suggestion | Click it; the word is completed and a space added |
 | Move | Drag the dotted grip (top right) |
 | Resize | Drag the arrow grip: keeps keyboard proportions (square keys). For free resizing, tap on-screen Shift first or right-drag the grip |
@@ -52,6 +53,7 @@ Run `vboard-rs` by hand (without KWin) and it still works, but through uinput on
 | `src/layout.rs` | Key grid (function row + ANSI, 15 units wide) |
 | `src/predict.rs` | Frequency-ranked suggestions and learning |
 | `src/render.rs` | Rounded rectangles, icons, glyph cache |
+| `src/modifiers.rs` | One-shot and double-tap-locked modifiers |
 | `src/uinput.rs` | Virtual keyboard device |
 | `src/tray.rs`, `src/ipc.rs`, `src/kde.rs`, `src/config.rs` | Tray icon, `--toggle` socket, KDE layout tracking, settings |
 

@@ -1,7 +1,9 @@
 //! The keyboard: a layer-shell panel driven by the mouse. Text goes through
 //! the Wayland input method when a text field is focused, uinput otherwise.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+use crate::modifiers::Modifiers as ModState;
 
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState, FrameCallbackData},
@@ -138,7 +140,9 @@ pub struct App {
     uinput: Uinput,
 
     rows: [Vec<Key>; layout::ROWS],
-    mods: Vec<u16>,
+    /// On-screen modifiers: tap for one-shot, double-tap to lock.
+    mods: ModState,
+    double_click: Duration,
     caps: bool,
 
     predictor: Predictor,
@@ -289,7 +293,8 @@ pub fn run(force_visible: bool) {
         im_sensitive: false,
         uinput: Uinput::new(),
         rows: layout::rows(),
-        mods: Vec::new(),
+        mods: ModState::default(),
+        double_click: crate::config::double_click_interval(),
         caps: false,
         predictor,
         word: String::new(),
@@ -412,16 +417,21 @@ impl App {
         }
     }
 
+    fn active_mods(&self) -> Vec<u16> {
+        self.mods.active()
+    }
+
     fn command_active(&self) -> bool {
-        self.mods.iter().any(|&m| !layout::is_shift(m))
+        self.active_mods().iter().any(|&m| !layout::is_shift(m))
     }
 
     fn shift_active(&self) -> bool {
-        self.mods.iter().any(|&m| layout::is_shift(m))
+        self.active_mods().iter().any(|&m| layout::is_shift(m))
     }
 
+    /// Clear one-shot modifiers after a key press; locked ones stay.
     fn clear_mods(&mut self) {
-        self.mods.clear();
+        self.mods.clear_one_shot();
     }
 
     /// Type text: through the input method when a text field is focused,
@@ -489,11 +499,7 @@ impl App {
         let key = self.rows[row][index];
         match key.kind {
             Kind::Modifier(_) => {
-                if let Some(pos) = self.mods.iter().position(|&m| m == key.code) {
-                    self.mods.remove(pos);
-                } else {
-                    self.mods.push(key.code);
-                }
+                self.mods.tap(key.code, Instant::now(), self.double_click);
             }
             Kind::Caps => {
                 self.caps = !self.caps;
@@ -502,7 +508,7 @@ impl App {
                 }
             }
             Kind::Special(_) => {
-                let held = self.mods.clone();
+                let held = self.active_mods();
                 self.uinput.tap(key.code, &held);
                 let pending = self.keymap.as_ref().is_some_and(|km| km.compose_pending());
                 if key.code == layout::KEY_BACKSPACE && !self.command_active() {
@@ -520,7 +526,7 @@ impl App {
             }
             Kind::Space | Kind::Char => {
                 if self.command_active() || self.keymap.is_none() {
-                    let mut held = self.mods.clone();
+                    let mut held = self.active_mods();
                     if shifted_click && !self.shift_active() {
                         held.push(keymap::shift_code());
                     }
@@ -657,6 +663,7 @@ impl App {
             let pressed = self.pressed == Some(target);
             let mut text_color = Theme::TEXT;
             let mut small = false;
+            let mut locked_outline = false;
             let (mut fill, label): (Rgba, String) = match target {
                 Target::Key(r, i) => {
                     let key = self.rows[r][i];
@@ -681,7 +688,8 @@ impl App {
                         }
                         Kind::Modifier(label) => {
                             small = true;
-                            let fill = if !self.mods.contains(&key.code) {
+                            locked_outline = self.mods.is_locked(key.code);
+                            let fill = if !self.mods.is_active(key.code) {
                                 Theme::KEY_SPECIAL
                             } else if layout::is_shift(key.code) {
                                 Theme::ACCENT
@@ -718,6 +726,11 @@ impl App {
                 fill = Theme::KEY_HOVER;
             }
             self.renderer.fill_round_rect(&mut pixmap, x, y, w, h, 6.0 * f, fill);
+            if locked_outline {
+                // Locked modifier: a bright ring inside the key.
+                let inset = 2.0 * f;
+                self.renderer.stroke_round_rect(&mut pixmap, x + inset, y + inset, w - 2.0 * inset, h - 2.0 * inset, 5.0 * f, 2.0 * f, Theme::TEXT);
+            }
             if hovered && !empty_suggestion {
                 self.renderer.stroke_round_rect(&mut pixmap, x + 0.5, y + 0.5, w - 1.0, h - 1.0, 6.0 * f, 1.0 * f, Theme::ACCENT);
             }
