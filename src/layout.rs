@@ -27,6 +27,38 @@ pub const ROWS: usize = 6;
 /// Relative row heights: the function row is shorter than the main rows.
 pub const ROW_WEIGHTS: [f32; ROWS] = [0.7, 1.0, 1.0, 1.0, 1.0, 1.0];
 pub const UNITS: f32 = 15.0;
+/// Padding around the panel, in logical pixels.
+pub const PAD: f32 = 6.0;
+/// Height of the top strip (Esc, suggestions, grips) relative to a main row.
+pub const STRIP_WEIGHT: f32 = 0.8;
+/// Main-row height divided by key-unit width: 1.0 = square keys, like keycaps.
+pub const KEY_ASPECT: f32 = 1.0;
+
+fn rows_weight(function_row: bool) -> f32 {
+    let first = if function_row { 0 } else { 1 };
+    ROW_WEIGHTS[first..].iter().sum::<f32>() + STRIP_WEIGHT
+}
+
+/// Window height giving square keys at this width.
+pub fn proportional_height(width: f32, function_row: bool) -> f32 {
+    let unit = (width - 2.0 * PAD) / UNITS;
+    2.0 * PAD + rows_weight(function_row) * unit * KEY_ASPECT
+}
+
+/// Window width giving square keys at this height.
+pub fn proportional_width(height: f32, function_row: bool) -> f32 {
+    let unit = (height - 2.0 * PAD) / (rows_weight(function_row) * KEY_ASPECT);
+    2.0 * PAD + UNITS * unit
+}
+
+/// The proportional width closest to the size (target_w, target_h): the
+/// projection onto the line height = proportional_height(width). Continuous in
+/// the target, so dragging never jumps.
+pub fn proportional_fit(target_w: f32, target_h: f32, function_row: bool) -> f32 {
+    let slope = rows_weight(function_row) * KEY_ASPECT / UNITS;
+    let offset = proportional_height(0.0, function_row);
+    (target_w + slope * (target_h - offset)) / (1.0 + slope * slope)
+}
 
 pub const KEY_ESC: u16 = 1;
 pub const KEY_BACKSPACE: u16 = 14;
@@ -133,6 +165,38 @@ mod tests {
         ];
         let codes: Vec<u16> = super::rows()[0].iter().map(|k| k.code).collect();
         assert_eq!(codes, expected.iter().map(|k| k.0).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn proportional_size_round_trips_and_gives_square_keys() {
+        for function_row in [true, false] {
+            let h = super::proportional_height(1200.0, function_row);
+            assert!((super::proportional_width(h, function_row) - 1200.0).abs() < 1e-3);
+            // A main row is exactly one key unit tall.
+            let unit = (1200.0 - 2.0 * super::PAD) / super::UNITS;
+            let row_h = (h - 2.0 * super::PAD) / (super::rows_weight(function_row));
+            assert!((row_h - unit).abs() < 1e-3);
+        }
+    }
+
+    #[test]
+    fn proportional_fit_is_continuous_and_exact_on_the_line() {
+        for function_row in [true, false] {
+            let h = super::proportional_height(1000.0, function_row);
+            assert!((super::proportional_fit(1000.0, h, function_row) - 1000.0).abs() < 1e-3);
+            // Sweep a target around the start in all directions: no jumps.
+            let mut prev = None;
+            for step in 0..=720 {
+                let angle = (step as f32).to_radians();
+                let r = 150.0;
+                let w = super::proportional_fit(1292.0 + r * angle.cos(), 487.0 + r * angle.sin(), function_row);
+                if let Some(p) = prev {
+                    let d: f32 = w - p;
+                    assert!(d.abs() < 5.0, "jump of {d} px at {step} degrees");
+                }
+                prev = Some(w);
+            }
+        }
     }
 
     #[test]

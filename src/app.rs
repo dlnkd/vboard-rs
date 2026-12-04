@@ -78,7 +78,8 @@ enum Drag {
     /// Moved with relative pointer deltas (surface-local positions shift as it moves).
     Move { offset: (f64, f64), start_margin: (i32, i32) },
     /// The top-left corner stays put, so surface-local positions stay valid.
-    Resize { start_local: (f64, f64), start_size: (u32, u32) },
+    /// Keeps the keyboard ratio (square keys) unless `free`.
+    Resize { start_local: (f64, f64), start_size: (u32, u32), free: bool },
 }
 
 struct Theme;
@@ -567,13 +568,13 @@ impl App {
 
     fn layout_hits(&mut self) {
         let (w, h) = (self.width as f32, self.height as f32);
-        let pad = 6.0;
+        let pad = layout::PAD;
         let gap = 4.0;
         let unit = (w - 2.0 * pad) / layout::UNITS;
         // Row 0 is the function row, which can be turned off from the tray.
         let first_row = if self.config.function_row { 0 } else { 1 };
         let weights: f32 = layout::ROW_WEIGHTS[first_row..].iter().sum();
-        let strip_h = (h - 2.0 * pad) / (weights + 0.8) * 0.8;
+        let strip_h = (h - 2.0 * pad) / (weights + layout::STRIP_WEIGHT) * layout::STRIP_WEIGHT;
         let row_h = (h - 2.0 * pad - strip_h) / weights;
         let mut hits = Vec::new();
 
@@ -775,11 +776,23 @@ impl App {
                 }
             }
             "@resize" => {
-                for k in [0.0, 0.6, 1.2] {
-                    let o = r * k;
-                    self.renderer.line(pixmap, (cx + r - o, cy + r), (cx + r, cy + r - o), 1.4 * f, dim);
+                // Two-headed diagonal arrow (top-left to bottom-right), matching
+                // the resize cursor.
+                let s = std::f32::consts::FRAC_1_SQRT_2;
+                let (head_len, head_half) = (r * 0.75, r * 0.45);
+                for sign in [-1.0f32, 1.0] {
+                    let (dx, dy) = (sign * s, sign * s); // direction toward this tip
+                    let tip = (cx + sign * r, cy + sign * r);
+                    let base = (tip.0 - dx * head_len, tip.1 - dy * head_len);
+                    let (px, py) = (-dy, dx); // perpendicular
+                    self.renderer.fill_polygon(
+                        pixmap,
+                        &[tip, (base.0 + px * head_half, base.1 + py * head_half), (base.0 - px * head_half, base.1 - py * head_half)],
+                        dim,
+                    );
                 }
-                self.renderer.line(pixmap, (cx - r, cy + r), (cx + r, cy - r), 1.4 * f, dim);
+                let inset = head_len * s * 0.9;
+                self.renderer.line(pixmap, (cx - r + inset, cy - r + inset), (cx + r - inset, cy + r - inset), 1.6 * f, dim);
             }
             _ => return false,
         }
@@ -812,8 +825,12 @@ impl App {
             Target::Move if button == BTN_LEFT => {
                 self.drag = Some(Drag::Move { offset: (0.0, 0.0), start_margin: self.margin });
             }
-            Target::Resize if button == BTN_LEFT => {
-                self.drag = Some(Drag::Resize { start_local: self.pointer_pos, start_size: (self.width, self.height) });
+            Target::Resize => {
+                // Free resize with a right-drag, or after tapping on-screen Shift
+                // (the panel never has keyboard focus, so it can't see a physical Shift).
+                let free = button == BTN_RIGHT || self.shift_active();
+                self.clear_mods();
+                self.drag = Some(Drag::Resize { start_local: self.pointer_pos, start_size: (self.width, self.height), free });
             }
             Target::Hide if button == BTN_LEFT => {
                 self.pressed = None;
@@ -837,9 +854,23 @@ impl App {
     }
 
     fn on_motion(&mut self) {
-        if let Some(Drag::Resize { start_local, start_size }) = &self.drag {
-            let w = (start_size.0 as f64 + self.pointer_pos.0 - start_local.0).max(MIN_W as f64) as u32;
-            let h = (start_size.1 as f64 + self.pointer_pos.1 - start_local.1).max(MIN_H as f64) as u32;
+        if let Some(&Drag::Resize { start_local, start_size, free }) = self.drag.as_ref() {
+            let dx = (self.pointer_pos.0 - start_local.0) as f32;
+            let dy = (self.pointer_pos.1 - start_local.1) as f32;
+            let (w, h) = if free {
+                (
+                    (start_size.0 as f32 + dx).max(MIN_W as f32),
+                    (start_size.1 as f32 + dy).max(MIN_H as f32),
+                )
+            } else {
+                let fr = self.config.function_row;
+                // Nearest fixed-ratio size to where the pointer puts the corner.
+                let target = (start_size.0 as f32 + dx, start_size.1 as f32 + dy);
+                let mut w = layout::proportional_fit(target.0, target.1, fr);
+                w = w.max(MIN_W as f32).max(layout::proportional_width(MIN_H as f32, fr));
+                (w, layout::proportional_height(w, fr))
+            };
+            let (w, h) = (w.round() as u32, h.round() as u32);
             if (w, h) != (self.width, self.height) {
                 if let Some(layer) = &self.layer {
                     layer.set_size(w, h);
