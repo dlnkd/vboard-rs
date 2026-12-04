@@ -20,7 +20,7 @@ use smithay_client_toolkit::{
         client::{
             backend::ObjectData,
             globals::registry_queue_init,
-            protocol::{wl_keyboard, wl_output, wl_pointer, wl_seat, wl_shm, wl_surface},
+            protocol::{wl_callback, wl_keyboard, wl_output, wl_pointer, wl_seat, wl_shm, wl_surface},
             Connection, QueueHandle,
         },
         protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::{Shape, WpCursorShapeDeviceV1},
@@ -79,6 +79,10 @@ enum Target {
 enum Drag {
     /// Moved with relative pointer deltas (surface-local positions shift as it moves).
     Move { offset: (f64, f64), start_margin: (i32, i32) },
+    /// Moved by absolute positions, for pointers that send no relative motion
+    /// (tablets, touchscreens, VM pointers): `grab` is where the handle was
+    /// taken, surface-local.
+    MoveAbsolute { grab: (f64, f64) },
     /// The top-left corner stays put, so surface-local positions stay valid.
     /// Keeps the keyboard ratio (square keys) unless `free`.
     Resize { start_local: (f64, f64), start_size: (u32, u32), free: bool },
@@ -154,6 +158,10 @@ pub struct App {
     pointer_serial: u32,
     relative_state: RelativePointerState,
     relative_pointer: Option<ZwpRelativePointerV1>,
+    /// When relative motion last arrived: a recent one means the pointer is a mouse.
+    last_relative: Option<Instant>,
+    /// A margin change is in flight; positions until KWin confirms it may be stale.
+    move_sync_pending: bool,
     keyboard: Option<wl_keyboard::WlKeyboard>,
     pointer_pos: (f64, f64),
     hover: Option<Target>,
@@ -165,6 +173,14 @@ pub struct App {
     group: u32,
     im_ctx: Option<ZwpInputMethodContextV1>,
     im_serial: Option<u32>,
+    /// Focus may have left the client's text field while its context stayed
+    /// active (a reset, then a new content type: Kickoff after Tab or a hover
+    /// over its categories). Such a client drops commits without a word, so
+    /// type keys, which follow focus like a real keyboard, until its text changes.
+    im_use_keys: bool,
+    im_seen_reset: bool,
+    im_content: Option<(u32, u32)>,
+    im_text: Option<String>,
     im_sensitive: bool,
     uinput: Uinput,
 
@@ -192,12 +208,22 @@ pub struct App {
 struct ImData;
 struct ImContextData;
 
+/// A wl_display.sync after moving the panel: once done, KWin has applied the move.
+struct MoveSync;
+
+impl Dispatch2<wl_callback::WlCallback, App> for MoveSync {
+    fn event(&self, app: &mut App, _: &wl_callback::WlCallback, _: wl_callback::Event, _: &Connection, _: &QueueHandle<App>) {
+        app.move_sync_pending = false;
+    }
+}
+
 impl Dispatch2<ZwpInputMethodV1, App> for ImData {
     fn event(&self, app: &mut App, _: &ZwpInputMethodV1, event: zwp_input_method_v1::Event, _: &Connection, _: &QueueHandle<App>) {
         match event {
             zwp_input_method_v1::Event::Activate { id } => {
                 app.im_ctx = Some(id);
                 app.im_serial = None;
+                app.reset_im_tracking();
                 app.im_sensitive = false;
                 app.end_word(false);
             }
@@ -205,6 +231,7 @@ impl Dispatch2<ZwpInputMethodV1, App> for ImData {
                 if app.im_ctx.as_ref() == Some(&context) {
                     app.im_ctx = None;
                     app.im_serial = None;
+                    app.reset_im_tracking();
                     app.end_word(false);
                 }
                 context.destroy();
@@ -236,9 +263,23 @@ impl Dispatch2<ZwpInputMethodContextV1, App> for ImContextData {
         match event {
             zwp_input_method_context_v1::Event::CommitState { serial } => app.im_serial = Some(serial),
             zwp_input_method_context_v1::Event::ContentType { hint, purpose } => {
+                if app.im_seen_reset && app.im_content.is_some_and(|c| c != (hint, purpose)) {
+                    app.im_use_keys = true;
+                }
+                app.im_content = Some((hint, purpose));
                 app.im_sensitive = purpose == PURPOSE_PASSWORD || hint & HINT_SENSITIVE != 0;
             }
-            zwp_input_method_context_v1::Event::Reset => app.end_word(false),
+            zwp_input_method_context_v1::Event::Reset => {
+                app.im_seen_reset = true;
+                app.end_word(false);
+            }
+            zwp_input_method_context_v1::Event::SurroundingText { text, .. } => {
+                if app.im_text.as_ref().is_some_and(|t| *t != text) {
+                    // The text changed, so a text field has focus again.
+                    app.im_use_keys = false;
+                }
+                app.im_text = Some(text);
+            }
             _ => {}
         }
     }
@@ -338,6 +379,8 @@ pub fn run(mode: Mode) -> bool {
         pointer_serial: 0,
         relative_state: RelativePointerState::bind(&globals, &qh),
         relative_pointer: None,
+        last_relative: None,
+        move_sync_pending: false,
         keyboard: None,
         pointer_pos: (0.0, 0.0),
         hover: None,
@@ -347,6 +390,10 @@ pub fn run(mode: Mode) -> bool {
         keymap: None,
         group: 0,
         im_ctx: None,
+        im_use_keys: false,
+        im_seen_reset: false,
+        im_content: None,
+        im_text: None,
         im_serial: None,
         im_sensitive: false,
         uinput: if keyboard { Uinput::new() } else { Uinput::disabled() },
@@ -541,7 +588,7 @@ impl App {
     /// Type text: through the input method when a text field is focused,
     /// otherwise as uinput key presses on the system layout.
     fn type_text(&mut self, text: &str) {
-        if let (Some(ctx), Some(serial)) = (&self.im_ctx, self.im_serial) {
+        if let Some((ctx, serial)) = self.im_target() {
             ctx.commit_string(serial, text.to_string());
             return;
         }
@@ -560,6 +607,21 @@ impl App {
                 self.uinput.tap(stroke.code, &held);
             }
         }
+    }
+
+    /// The input method context to commit to, unless typing keys is safer.
+    fn im_target(&self) -> Option<(ZwpInputMethodContextV1, u32)> {
+        match (&self.im_ctx, self.im_serial) {
+            (Some(ctx), Some(serial)) if !self.im_use_keys => Some((ctx.clone(), serial)),
+            _ => None,
+        }
+    }
+
+    fn reset_im_tracking(&mut self) {
+        self.im_use_keys = false;
+        self.im_seen_reset = false;
+        self.im_content = None;
+        self.im_text = None;
     }
 
     fn end_word(&mut self, learn: bool) {
@@ -584,7 +646,7 @@ impl App {
         let typed = std::mem::take(&mut self.word);
         if let Some(rest) = suggestion.strip_prefix(typed.as_str()) {
             self.type_text(&format!("{rest} "));
-        } else if let (Some(ctx), Some(serial)) = (&self.im_ctx, self.im_serial) {
+        } else if let Some((ctx, serial)) = self.im_target() {
             // e.g. "dont" -> "don't": replace the typed word.
             ctx.delete_surrounding_text(-(typed.len() as i32), typed.len() as u32);
             ctx.commit_string(serial, format!("{suggestion} "));
@@ -965,7 +1027,12 @@ impl App {
                 self.end_word(false);
             }
             Target::Move if button == BTN_LEFT => {
-                self.drag = Some(Drag::Move { offset: (0.0, 0.0), start_margin: self.margin });
+                let mouse = self.last_relative.is_some_and(|t| t.elapsed() < Duration::from_millis(500));
+                self.drag = Some(if mouse {
+                    Drag::Move { offset: (0.0, 0.0), start_margin: self.margin }
+                } else {
+                    Drag::MoveAbsolute { grab: self.pointer_pos }
+                });
             }
             Target::Resize => {
                 // Free resize with a right-drag, or after tapping on-screen Shift
@@ -1021,6 +1088,19 @@ impl App {
             }
             return;
         }
+        if let Some(&Drag::MoveAbsolute { grab }) = self.drag.as_ref() {
+            // Positions are relative to where the surface was when KWin sent them,
+            // so only trust them once the last margin change is confirmed.
+            if !self.move_sync_pending {
+                let x = self.margin.0 + (self.pointer_pos.0 - grab.0).round() as i32;
+                let y = self.margin.1 + (self.pointer_pos.1 - grab.1).round() as i32;
+                if self.set_position(x, y) {
+                    self.conn.display().sync(&self.qh, MoveSync);
+                    self.move_sync_pending = true;
+                }
+            }
+            return;
+        }
         if self.drag.is_some() {
             return;
         }
@@ -1033,22 +1113,30 @@ impl App {
     }
 
     fn on_relative_motion(&mut self, delta: (f64, f64)) {
+        self.last_relative = Some(Instant::now());
         let Some(Drag::Move { offset, start_margin }) = self.drag.as_mut() else { return };
         offset.0 += delta.0;
         offset.1 += delta.1;
-        let mut x = start_margin.0 + offset.0.round() as i32;
-        let mut y = start_margin.1 + offset.1.round() as i32;
+        let x = start_margin.0 + offset.0.round() as i32;
+        let y = start_margin.1 + offset.1.round() as i32;
+        self.set_position(x, y);
+    }
+
+    /// Moves the panel (clamped to the output); returns whether it moved.
+    fn set_position(&mut self, mut x: i32, mut y: i32) -> bool {
         if let Some((ow, oh)) = self.output_size() {
             x = x.clamp(0, (ow - self.width as i32).max(0));
             y = y.clamp(0, (oh - self.height as i32).max(0));
         }
-        if (x, y) != self.margin {
-            self.margin = (x, y);
-            if let Some(layer) = &self.layer {
-                layer.set_margin(y, 0, 0, x);
-                layer.commit();
-            }
+        if (x, y) == self.margin {
+            return false;
         }
+        self.margin = (x, y);
+        if let Some(layer) = &self.layer {
+            layer.set_margin(y, 0, 0, x);
+            layer.commit();
+        }
+        true
     }
 }
 
