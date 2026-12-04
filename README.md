@@ -3,6 +3,8 @@
 A small, fast, mouse-driven on-screen keyboard for **KDE Plasma on Wayland**, written in Rust.
 It was inspired by [vboard](https://github.com/archisman-panigrahi/vboard) but is a from-scratch rewrite.
 
+![vboard-rs, default dark theme](docs/screenshot.png)
+
 - **About 25 MB of memory, a 3.3 MB binary, and no CPU use while idle.** No GUI toolkit: it talks to Wayland directly and draws with tiny-skia and fontdue.
 - **A floating panel you can place anywhere** (wlr layer-shell). It stays on top and never steals focus, and needs no window rules.
 - **Hybrid output:**
@@ -24,9 +26,10 @@ It was inspired by [vboard](https://github.com/archisman-panigrahi/vboard) but i
 | Move | Drag the dotted grip (top right) |
 | Resize | Drag the arrow grip: keeps keyboard proportions (square keys). For free resizing, tap on-screen Shift first or right-drag the grip |
 | Hide | `×`, the tray icon, or `vboard-rs --toggle` |
+| Theme | **Theme** in the tray menu: Dark (default), Light, or Follow system (switches live with KDE's light/dark setting) |
 | Function row (F1–F12, Home, End, Del) | Toggle **Function row** in the tray menu; the other rows fill the space |
 
-Settings are saved in `~/.config/vboard-rs/config` (position, size, opacity, suggestions, function row, visibility at startup).
+Settings are saved in `~/.config/vboard-rs/config` (position, size, opacity, suggestions, function row, theme, visibility at startup).
 Words you've used are saved in `~/.local/share/vboard-rs/learned.txt`.
 
 ## Building and installing
@@ -55,7 +58,9 @@ Run `vboard-rs` by hand (without KWin) and it still works, but through uinput on
 | `src/render.rs` | Rounded rectangles, icons, glyph cache |
 | `src/modifiers.rs` | One-shot and double-tap-locked modifiers |
 | `src/uinput.rs` | Virtual keyboard device |
-| `src/tray.rs`, `src/ipc.rs`, `src/kde.rs`, `src/config.rs` | Tray icon, `--toggle` socket, KDE layout tracking, settings |
+| `src/tray.rs`, `src/ipc.rs`, `src/kde.rs`, `src/config.rs` | Tray icon, `--toggle` socket, KDE layout and light/dark tracking, settings |
+
+`vboard-rs --render-png FILE [dark|light] [typed-word]` draws the keyboard with default settings to a PNG; that's how `docs/screenshot.png` is made.
 
 `cargo test` round-trips every character through real XKB layouts: US, US-International, German (with and without dead keys), French, Swedish, Russian, and multi-layout setups, each with Caps Lock on and off.
 

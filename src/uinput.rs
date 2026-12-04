@@ -28,6 +28,11 @@ impl Uinput {
         }
     }
 
+    /// No device (used when only rendering).
+    pub fn disabled() -> Self {
+        Uinput { device: None }
+    }
+
     /// Press `held` keys, tap `code`, release `held` in reverse order.
     pub fn tap(&mut self, code: u16, held: &[u16]) {
         let Some(device) = self.device.as_mut() else { return };

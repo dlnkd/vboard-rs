@@ -47,7 +47,7 @@ use wayland_protocols::wp::input_method::zv1::client::{
     zwp_input_method_v1::{self, ZwpInputMethodV1},
 };
 
-use crate::config::{data_dir, Config};
+use crate::config::{data_dir, Config, ThemeChoice};
 use crate::keymap::{self, SystemKeymap, Typed};
 use crate::layout::{self, Key, Kind};
 use crate::predict::Predictor;
@@ -84,19 +84,48 @@ enum Drag {
     Resize { start_local: (f64, f64), start_size: (u32, u32), free: bool },
 }
 
-struct Theme;
-impl Theme {
-    const BG: Rgba = Rgba(18, 22, 29, 255);
-    const KEY: Rgba = Rgba(46, 54, 68, 255);
-    const KEY_SPECIAL: Rgba = Rgba(36, 43, 55, 255);
-    const KEY_HOVER: Rgba = Rgba(62, 72, 90, 255);
-    const KEY_PRESSED: Rgba = Rgba(88, 101, 126, 255);
-    const ACCENT: Rgba = Rgba(61, 123, 217, 255);
-    const COMMAND: Rgba = Rgba(194, 40, 40, 255);
-    const TEXT: Rgba = Rgba(236, 240, 246, 255);
-    const TEXT_DIM: Rgba = Rgba(150, 160, 176, 255);
-    const SUGGESTION: Rgba = Rgba(30, 36, 47, 255);
+struct Palette {
+    bg: Rgba,
+    key: Rgba,
+    key_special: Rgba,
+    key_hover: Rgba,
+    key_pressed: Rgba,
+    accent: Rgba,
+    command: Rgba,
+    text: Rgba,
+    text_dim: Rgba,
+    suggestion: Rgba,
+    /// Text on accent/command-coloured keys (active modifiers, Caps).
+    on_accent: Rgba,
 }
+
+const DARK: Palette = Palette {
+    bg: Rgba(18, 22, 29, 255),
+    key: Rgba(46, 54, 68, 255),
+    key_special: Rgba(36, 43, 55, 255),
+    key_hover: Rgba(62, 72, 90, 255),
+    key_pressed: Rgba(88, 101, 126, 255),
+    accent: Rgba(61, 123, 217, 255),
+    command: Rgba(194, 40, 40, 255),
+    text: Rgba(236, 240, 246, 255),
+    text_dim: Rgba(150, 160, 176, 255),
+    suggestion: Rgba(30, 36, 47, 255),
+    on_accent: Rgba(255, 255, 255, 255),
+};
+
+const LIGHT: Palette = Palette {
+    bg: Rgba(218, 223, 231, 255),
+    key: Rgba(252, 253, 255, 255),
+    key_special: Rgba(236, 240, 245, 255),
+    key_hover: Rgba(228, 236, 248, 255),
+    key_pressed: Rgba(196, 211, 235, 255),
+    accent: Rgba(46, 108, 204, 255),
+    command: Rgba(194, 40, 40, 255),
+    text: Rgba(28, 33, 41, 255),
+    text_dim: Rgba(98, 108, 124, 255),
+    suggestion: Rgba(232, 236, 242, 255),
+    on_accent: Rgba(255, 255, 255, 255),
+};
 
 pub struct App {
     conn: Connection,
@@ -153,6 +182,8 @@ pub struct App {
     tray: Option<ksni::blocking::Handle<tray::Tray>>,
     renderer: Renderer,
     hits: Vec<(f32, f32, f32, f32, Target)>,
+    /// Desktop prefers dark (from the portal); used when the theme follows the system.
+    system_dark: bool,
     exit: bool,
 }
 
@@ -215,7 +246,20 @@ impl Dispatch2<ZwpInputMethodContextV1, App> for ImContextData {
 
 // ---------------------------------------------------------------- setup
 
-pub fn run(force_visible: bool) {
+/// How the app runs: as the keyboard, or once to render a PNG.
+pub enum Mode {
+    Keyboard { force_visible: bool },
+    Render { path: String, theme: ThemeChoice, word: String },
+}
+
+/// Render the keyboard with default settings to a PNG (no window, tray or uinput).
+pub fn render_png(path: &str, theme: ThemeChoice, word: &str) -> bool {
+    run(Mode::Render { path: path.to_string(), theme, word: word.to_string() })
+}
+
+/// Returns false if a render failed.
+pub fn run(mode: Mode) -> bool {
+    let keyboard = matches!(mode, Mode::Keyboard { .. });
     let conn = Connection::connect_to_env().expect("vboard: cannot connect to Wayland");
     let (globals, event_queue) = registry_queue_init::<App>(&conn).expect("registry");
     let qh = event_queue.handle();
@@ -227,11 +271,13 @@ pub fn run(force_visible: bool) {
     let layer_shell = LayerShell::bind(&globals, &qh).expect("vboard needs zwlr_layer_shell_v1");
     let shm = Shm::bind(&globals, &qh).expect("wl_shm");
     let cursor_shapes = CursorShapeManager::bind(&globals, &qh).ok();
-    let input_method = globals.bind::<ZwpInputMethodV1, App, ImData>(&qh, 1..=1, ImData).ok();
-    eprintln!(
-        "vboard: input method {}",
-        if input_method.is_some() { "available (launched by KWin)" } else { "not available; using uinput only" }
-    );
+    if keyboard {
+        let input_method = globals.bind::<ZwpInputMethodV1, App, ImData>(&qh, 1..=1, ImData).ok();
+        eprintln!(
+            "vboard: input method {}",
+            if input_method.is_some() { "available (launched by KWin)" } else { "not available; using uinput only" }
+        );
+    }
 
     let (tx, rx): (channel::Sender<Msg>, Channel<Msg>) = channel::channel();
     loop_handle
@@ -241,19 +287,31 @@ pub fn run(force_visible: bool) {
             }
         })
         .expect("channel");
-    ipc::listen(tx.clone());
-    kde::watch_layout(tx.clone());
-
-    let config = Config::load();
+    let config = match &mode {
+        Mode::Keyboard { .. } => {
+            ipc::listen(tx.clone());
+            kde::watch_layout(tx.clone());
+            kde::watch_color_scheme(tx.clone());
+            Config::load()
+        }
+        // Default settings, so the image doesn't depend on anyone's config.
+        Mode::Render { theme, .. } => Config { theme: *theme, opacity: 1.0, ..Config::default() },
+    };
     let words = [data_dir().join("words.txt"), std::path::PathBuf::from("/usr/share/vboard-rs/words.txt")]
         .into_iter()
         .chain(std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.join("../../data/words.txt"))))
         .find(|path| path.exists());
-    let predictor = Predictor::load(words, data_dir().join("learned.txt"));
+    // Rendering uses the plain dictionary, never words learned from your typing.
+    let learned = if keyboard { data_dir().join("learned.txt") } else { std::path::PathBuf::from("/dev/null") };
+    let predictor = Predictor::load(words, learned);
     if predictor.is_empty() {
         eprintln!("vboard: no words.txt found; suggestions disabled");
     }
-    let tray = tray::spawn(tx, config.start_visible, config.suggestions, config.function_row);
+    let tray = if keyboard {
+        tray::spawn(tx, config.start_visible, config.suggestions, config.function_row, config.theme)
+    } else {
+        None
+    };
 
     let mut app = App {
         conn: conn.clone(),
@@ -291,7 +349,7 @@ pub fn run(force_visible: bool) {
         im_ctx: None,
         im_serial: None,
         im_sensitive: false,
-        uinput: Uinput::new(),
+        uinput: if keyboard { Uinput::new() } else { Uinput::disabled() },
         rows: layout::rows(),
         mods: ModState::default(),
         double_click: crate::config::double_click_interval(),
@@ -303,7 +361,12 @@ pub fn run(force_visible: bool) {
         tray,
         renderer: Renderer::new(),
         hits: Vec::new(),
+        system_dark: true,
         exit: false,
+    };
+    let force_visible = match mode {
+        Mode::Keyboard { force_visible } => force_visible,
+        Mode::Render { path, word, .. } => return render_to_file(&mut app, &mut event_loop, &path, &word),
     };
     if force_visible || app.config.start_visible {
         app.show();
@@ -321,6 +384,36 @@ pub fn run(force_visible: bool) {
     }
     app.predictor.save();
     app.config.save();
+    true
+}
+
+fn render_to_file(app: &mut App, event_loop: &mut EventLoop<App>, path: &str, word: &str) -> bool {
+    // Wait for the compositor to send the keymap (labels come from it).
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while app.keymap.is_none() && Instant::now() < deadline {
+        if event_loop.dispatch(Some(Duration::from_millis(50)), app).is_err() {
+            break;
+        }
+    }
+    if app.keymap.is_none() {
+        eprintln!("vboard: no keymap received; can't render labels");
+        return false;
+    }
+    app.width = 1000;
+    app.height = layout::proportional_height(1000.0, app.config.function_row).round() as u32;
+    app.word = word.to_string();
+    app.update_suggestions();
+    let Some(pixmap) = app.render_pixmap(1) else { return false };
+    match pixmap.save_png(path) {
+        Ok(()) => {
+            eprintln!("vboard: wrote {path} ({}x{})", app.width, app.height);
+            true
+        }
+        Err(err) => {
+            eprintln!("vboard: could not write {path}: {err}");
+            false
+        }
+    }
 }
 
 // ---------------------------------------------------------------- behaviour
@@ -343,6 +436,16 @@ impl App {
                 self.config.save();
                 self.update_suggestions();
                 self.update_tray();
+            }
+            Msg::Theme(theme) => {
+                self.config.theme = theme;
+                self.config.save();
+                self.dirty = true;
+                self.update_tray();
+            }
+            Msg::SystemDark(dark) => {
+                self.system_dark = dark;
+                self.dirty = true;
             }
             Msg::FunctionRow(on) => {
                 self.config.function_row = on;
@@ -402,8 +505,8 @@ impl App {
 
     fn update_tray(&self) {
         if let Some(tray) = &self.tray {
-            let (visible, suggestions, function_row) =
-                (self.layer.is_some(), self.config.suggestions, self.config.function_row);
+            let (visible, suggestions, function_row, theme) =
+                (self.layer.is_some(), self.config.suggestions, self.config.function_row, self.config.theme);
             // ksni's blocking update() waits for the D-Bus round-trip; don't
             // stall the Wayland event loop on it.
             let tray = tray.clone();
@@ -412,6 +515,7 @@ impl App {
                     t.visible = visible;
                     t.suggestions = suggestions;
                     t.function_row = function_row;
+                    t.theme = theme;
                 });
             });
         }
@@ -635,113 +739,23 @@ impl App {
 
     // ------------------------------------------------------------ drawing
 
+    fn palette(&self) -> &'static Palette {
+        match self.config.theme {
+            ThemeChoice::Dark => &DARK,
+            ThemeChoice::Light => &LIGHT,
+            ThemeChoice::System if self.system_dark => &DARK,
+            ThemeChoice::System => &LIGHT,
+        }
+    }
+
     fn draw(&mut self) {
         let Some(layer) = self.layer.clone() else { return };
         if !self.configured {
             return;
         }
-        self.layout_hits();
         let s = self.scale.max(1);
-        let f = s as f32;
         let (pw, ph) = (self.width as i32 * s, self.height as i32 * s);
-        let Some(mut pixmap) = Pixmap::new(pw as u32, ph as u32) else { return };
-
-        let alpha = (self.config.opacity * 255.0) as u8;
-        let bg = Rgba(Theme::BG.0, Theme::BG.1, Theme::BG.2, alpha);
-        self.renderer.fill_round_rect(&mut pixmap, 0.0, 0.0, pw as f32, ph as f32, 12.0 * f, bg);
-
-        // Size text from a main-row key, not the shorter function row.
-        let unit_h = self.hits.iter().find(|h| h.4 == Target::Key(1, 0)).map_or(40.0, |h| h.3);
-        let font_px = (unit_h * 0.42).clamp(9.0, 30.0) * f;
-        let shift = self.shift_active();
-        let caps = self.caps;
-        let layout_name = self.keymap.as_ref().map(|km| km.layout_name()).unwrap_or_default();
-
-        for &(x, y, w, h, target) in &self.hits.clone() {
-            let (x, y, w, h) = (x * f, y * f, w * f, h * f);
-            let hovered = self.hover == Some(target);
-            let pressed = self.pressed == Some(target);
-            let mut text_color = Theme::TEXT;
-            let mut small = false;
-            let mut locked_outline = false;
-            let (mut fill, label): (Rgba, String) = match target {
-                Target::Key(r, i) => {
-                    let key = self.rows[r][i];
-                    match key.kind {
-                        Kind::Char => {
-                            let label = self
-                                .keymap
-                                .as_mut()
-                                .and_then(|km| km.label(key.code, shift, caps))
-                                .unwrap_or_default();
-                            (Theme::KEY, label)
-                        }
-                        Kind::Space => {
-                            small = true;
-                            text_color = Theme::TEXT_DIM;
-                            (Theme::KEY, layout_name.clone())
-                        }
-                        Kind::Special(label) => {
-                            let label = if label == "⌫" && !self.renderer.has_glyph('⌫') { "Bksp" } else { label };
-                            small = label.chars().count() > 1;
-                            (Theme::KEY_SPECIAL, label.to_string())
-                        }
-                        Kind::Modifier(label) => {
-                            small = true;
-                            locked_outline = self.mods.is_locked(key.code);
-                            let fill = if !self.mods.is_active(key.code) {
-                                Theme::KEY_SPECIAL
-                            } else if layout::is_shift(key.code) {
-                                Theme::ACCENT
-                            } else {
-                                Theme::COMMAND
-                            };
-                            (fill, label.to_string())
-                        }
-                        Kind::Caps => {
-                            small = true;
-                            (if caps { Theme::ACCENT } else { Theme::KEY_SPECIAL }, "Caps".to_string())
-                        }
-                    }
-                }
-                Target::Suggestion(i) => {
-                    small = true;
-                    (Theme::SUGGESTION, self.suggestions.get(i).cloned().unwrap_or_default())
-                }
-                Target::Esc => {
-                    small = true;
-                    (Theme::KEY_SPECIAL, "Esc".to_string())
-                }
-                Target::Move => (Theme::SUGGESTION, "@move".to_string()),
-                Target::Resize => (Theme::SUGGESTION, "@resize".to_string()),
-                Target::Hide => {
-                    text_color = Theme::TEXT_DIM;
-                    (Theme::SUGGESTION, "×".to_string())
-                }
-            };
-            let empty_suggestion = matches!(target, Target::Suggestion(_)) && label.is_empty();
-            if pressed {
-                fill = Theme::KEY_PRESSED;
-            } else if hovered && !empty_suggestion {
-                fill = Theme::KEY_HOVER;
-            }
-            self.renderer.fill_round_rect(&mut pixmap, x, y, w, h, 6.0 * f, fill);
-            if locked_outline {
-                // Locked modifier: a bright ring inside the key.
-                let inset = 2.0 * f;
-                self.renderer.stroke_round_rect(&mut pixmap, x + inset, y + inset, w - 2.0 * inset, h - 2.0 * inset, 5.0 * f, 2.0 * f, Theme::TEXT);
-            }
-            if hovered && !empty_suggestion {
-                self.renderer.stroke_round_rect(&mut pixmap, x + 0.5, y + 0.5, w - 1.0, h - 1.0, 6.0 * f, 1.0 * f, Theme::ACCENT);
-            }
-            if self.draw_icon(&mut pixmap, &label, x, y, w, h, f) {
-                continue;
-            }
-            if !label.is_empty() {
-                let px = if small { font_px * 0.72 } else { font_px };
-                self.renderer.text_centered(&mut pixmap, &label, x + w / 2.0, y + h / 2.0, w - 6.0 * f, px, text_color);
-            }
-        }
+        let Some(pixmap) = self.render_pixmap(s) else { return };
 
         let pool = match self.pool.as_mut() {
             Some(pool) => pool,
@@ -767,13 +781,128 @@ impl App {
         self.dirty = false;
     }
 
+    /// Paint the whole keyboard at buffer scale `s`.
+    fn render_pixmap(&mut self, s: i32) -> Option<Pixmap> {
+        self.layout_hits();
+        let p = self.palette();
+        let f = s as f32;
+        let (pw, ph) = (self.width as i32 * s, self.height as i32 * s);
+        let mut pixmap = Pixmap::new(pw as u32, ph as u32)?;
+
+        let alpha = (self.config.opacity * 255.0) as u8;
+        let bg = Rgba(p.bg.0, p.bg.1, p.bg.2, alpha);
+        self.renderer.fill_round_rect(&mut pixmap, 0.0, 0.0, pw as f32, ph as f32, 12.0 * f, bg);
+
+        // Size text from a main-row key, not the shorter function row.
+        let unit_h = self.hits.iter().find(|h| h.4 == Target::Key(1, 0)).map_or(40.0, |h| h.3);
+        let font_px = (unit_h * 0.42).clamp(9.0, 30.0) * f;
+        let shift = self.shift_active();
+        let caps = self.caps;
+        let layout_name = self.keymap.as_ref().map(|km| km.layout_name()).unwrap_or_default();
+
+        for &(x, y, w, h, target) in &self.hits.clone() {
+            let (x, y, w, h) = (x * f, y * f, w * f, h * f);
+            let hovered = self.hover == Some(target);
+            let pressed = self.pressed == Some(target);
+            let mut text_color = p.text;
+            let mut small = false;
+            let mut locked_outline = false;
+            let (mut fill, label): (Rgba, String) = match target {
+                Target::Key(r, i) => {
+                    let key = self.rows[r][i];
+                    match key.kind {
+                        Kind::Char => {
+                            let label = self
+                                .keymap
+                                .as_mut()
+                                .and_then(|km| km.label(key.code, shift, caps))
+                                .unwrap_or_default();
+                            (p.key, label)
+                        }
+                        Kind::Space => {
+                            small = true;
+                            text_color = p.text_dim;
+                            (p.key, layout_name.clone())
+                        }
+                        Kind::Special(label) => {
+                            let label = if label == "⌫" && !self.renderer.has_glyph('⌫') { "Bksp" } else { label };
+                            small = label.chars().count() > 1;
+                            (p.key_special, label.to_string())
+                        }
+                        Kind::Modifier(label) => {
+                            small = true;
+                            locked_outline = self.mods.is_locked(key.code);
+                            let active = self.mods.is_active(key.code);
+                            if active {
+                                text_color = p.on_accent;
+                            }
+                            let fill = if !active {
+                                p.key_special
+                            } else if layout::is_shift(key.code) {
+                                p.accent
+                            } else {
+                                p.command
+                            };
+                            (fill, label.to_string())
+                        }
+                        Kind::Caps => {
+                            small = true;
+                            if caps {
+                                text_color = p.on_accent;
+                            }
+                            (if caps { p.accent } else { p.key_special }, "Caps".to_string())
+                        }
+                    }
+                }
+                Target::Suggestion(i) => {
+                    small = true;
+                    (p.suggestion, self.suggestions.get(i).cloned().unwrap_or_default())
+                }
+                Target::Esc => {
+                    small = true;
+                    (p.key_special, "Esc".to_string())
+                }
+                Target::Move => (p.suggestion, "@move".to_string()),
+                Target::Resize => (p.suggestion, "@resize".to_string()),
+                Target::Hide => {
+                    text_color = p.text_dim;
+                    (p.suggestion, "×".to_string())
+                }
+            };
+            let empty_suggestion = matches!(target, Target::Suggestion(_)) && label.is_empty();
+            if pressed {
+                fill = p.key_pressed;
+            } else if hovered && !empty_suggestion {
+                fill = p.key_hover;
+            }
+            self.renderer.fill_round_rect(&mut pixmap, x, y, w, h, 6.0 * f, fill);
+            if locked_outline {
+                // Locked modifier: a bright ring inside the key.
+                let inset = 2.0 * f;
+                self.renderer.stroke_round_rect(&mut pixmap, x + inset, y + inset, w - 2.0 * inset, h - 2.0 * inset, 5.0 * f, 2.0 * f, p.on_accent);
+            }
+            if hovered && !empty_suggestion {
+                self.renderer.stroke_round_rect(&mut pixmap, x + 0.5, y + 0.5, w - 1.0, h - 1.0, 6.0 * f, 1.0 * f, p.accent);
+            }
+            if self.draw_icon(&mut pixmap, &label, x, y, w, h, f) {
+                continue;
+            }
+            if !label.is_empty() {
+                let px = if small { font_px * 0.72 } else { font_px };
+                self.renderer.text_centered(&mut pixmap, &label, x + w / 2.0, y + h / 2.0, w - 6.0 * f, px, text_color);
+            }
+        }
+        Some(pixmap)
+    }
+
     /// Vector icons for labels the UI font may not have. True if drawn.
     #[allow(clippy::too_many_arguments)]
     fn draw_icon(&self, pixmap: &mut Pixmap, label: &str, x: f32, y: f32, w: f32, h: f32, f: f32) -> bool {
         let (cx, cy) = (x + w / 2.0, y + h / 2.0);
         let r = (w.min(h) * 0.18).max(4.0 * f);
-        let color = Theme::TEXT;
-        let dim = Theme::TEXT_DIM;
+        let p = self.palette();
+        let color = p.text;
+        let dim = p.text_dim;
         match label {
             "↑" => self.renderer.fill_polygon(pixmap, &[(cx, cy - r), (cx + r, cy + r * 0.6), (cx - r, cy + r * 0.6)], color),
             "↓" => self.renderer.fill_polygon(pixmap, &[(cx, cy + r), (cx + r, cy - r * 0.6), (cx - r, cy - r * 0.6)], color),

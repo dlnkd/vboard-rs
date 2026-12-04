@@ -19,6 +19,9 @@ pub enum Msg {
     Quit,
     Suggestions(bool),
     FunctionRow(bool),
+    Theme(config::ThemeChoice),
+    /// The desktop switched between dark (true) and light (false).
+    SystemDark(bool),
     Group(u32),
 }
 
@@ -33,6 +36,17 @@ fn main() {
         Some("--show") => Some("show"),
         Some("--hide") => Some("hide"),
         Some("--quit") => Some("quit"),
+        Some("--render-png") => {
+            // Hidden: draw the keyboard (default settings) to a PNG, e.g. for the README.
+            let mut args = std::env::args().skip(2);
+            let Some(path) = args.next() else {
+                eprintln!("usage: vboard-rs --render-png FILE [dark|light] [typed-word]");
+                std::process::exit(2);
+            };
+            let theme = args.next().and_then(|t| config::ThemeChoice::parse(&t)).unwrap_or(config::ThemeChoice::Dark);
+            let word = args.next().unwrap_or_default();
+            std::process::exit(if app::render_png(&path, theme, &word) { 0 } else { 1 });
+        }
         Some("-h" | "--help") => {
             println!("{USAGE}");
             return;
@@ -48,7 +62,7 @@ fn main() {
         // instance, and follow the saved visibility rather than --show.
         let _ = ipc::send("quit");
         std::thread::sleep(std::time::Duration::from_millis(200));
-        app::run(false);
+        app::run(app::Mode::Keyboard { force_visible: false });
         return;
     }
 
@@ -65,5 +79,5 @@ fn main() {
         return;
     }
 
-    app::run(command == Some("show"));
+    app::run(app::Mode::Keyboard { force_visible: command == Some("show") });
 }

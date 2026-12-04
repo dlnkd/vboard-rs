@@ -1,5 +1,6 @@
-//! Track the active keyboard layout via KDE's org.kde.keyboard D-Bus service.
-//! An unfocused client never receives the layout group on wl_keyboard.
+//! Desktop state over D-Bus: the active keyboard layout (KDE's org.kde.keyboard;
+//! an unfocused client never receives the layout group on wl_keyboard) and the
+//! light/dark preference (xdg-desktop-portal).
 
 use smithay_client_toolkit::reexports::calloop::channel::Sender;
 
@@ -22,6 +23,47 @@ fn run(tx: &Sender<Msg>) -> zbus::Result<()> {
         if let Ok(group) = signal.body().deserialize::<u32>() {
             if tx.send(Msg::Group(group)).is_err() {
                 break;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Watch the desktop's light/dark preference (org.freedesktop.appearance color-scheme).
+pub fn watch_color_scheme(tx: Sender<Msg>) {
+    std::thread::spawn(move || {
+        if let Err(err) = run_color_scheme(&tx) {
+            eprintln!("vboard: not following the system color scheme ({err})");
+        }
+    });
+}
+
+/// color-scheme: 1 = prefer dark, 2 = prefer light, 0 = no preference.
+fn is_dark(value: zbus::zvariant::OwnedValue) -> Option<bool> {
+    u32::try_from(value).ok().map(|scheme| scheme == 1)
+}
+
+fn run_color_scheme(tx: &Sender<Msg>) -> zbus::Result<()> {
+    let conn = zbus::blocking::Connection::session()?;
+    let proxy = zbus::blocking::Proxy::new(
+        &conn,
+        "org.freedesktop.portal.Desktop",
+        "/org/freedesktop/portal/desktop",
+        "org.freedesktop.portal.Settings",
+    )?;
+    let value: zbus::zvariant::OwnedValue = proxy.call("ReadOne", &("org.freedesktop.appearance", "color-scheme"))?;
+    if let Some(dark) = is_dark(value) {
+        let _ = tx.send(Msg::SystemDark(dark));
+    }
+    for signal in proxy.receive_signal("SettingChanged")? {
+        let Ok((namespace, key, value)) = signal.body().deserialize::<(String, String, zbus::zvariant::OwnedValue)>() else {
+            continue;
+        };
+        if namespace == "org.freedesktop.appearance" && key == "color-scheme" {
+            if let Some(dark) = is_dark(value) {
+                if tx.send(Msg::SystemDark(dark)).is_err() {
+                    break;
+                }
             }
         }
     }

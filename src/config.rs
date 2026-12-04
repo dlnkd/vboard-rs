@@ -3,6 +3,30 @@
 use std::fs;
 use std::path::PathBuf;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ThemeChoice {
+    Dark,
+    Light,
+    /// Follow the desktop's light/dark preference.
+    System,
+}
+
+impl ThemeChoice {
+    pub const ALL: [ThemeChoice; 3] = [ThemeChoice::Dark, ThemeChoice::Light, ThemeChoice::System];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            ThemeChoice::Dark => "dark",
+            ThemeChoice::Light => "light",
+            ThemeChoice::System => "system",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|t| t.name() == value)
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Config {
     pub x: i32,
@@ -12,6 +36,7 @@ pub struct Config {
     pub opacity: f32,
     pub suggestions: bool,
     pub function_row: bool,
+    pub theme: ThemeChoice,
     pub start_visible: bool,
 }
 
@@ -25,6 +50,7 @@ impl Default for Config {
             opacity: 0.88,
             suggestions: true,
             function_row: true,
+            theme: ThemeChoice::Dark,
             start_visible: false,
         }
     }
@@ -85,6 +111,7 @@ impl Config {
                 "opacity" => config.opacity = value.parse::<f32>().unwrap_or(config.opacity).clamp(0.3, 1.0),
                 "suggestions" => config.suggestions = value == "true",
                 "function_row" => config.function_row = value == "true",
+                "theme" => config.theme = ThemeChoice::parse(value).unwrap_or(config.theme),
                 "start_visible" => config.start_visible = value == "true",
                 _ => {}
             }
@@ -95,8 +122,8 @@ impl Config {
     pub fn save(&self) {
         let _ = fs::create_dir_all(config_dir());
         let text = format!(
-            "x = {}\ny = {}\nwidth = {}\nheight = {}\nopacity = {}\nsuggestions = {}\nfunction_row = {}\nstart_visible = {}\n",
-            self.x, self.y, self.width, self.height, self.opacity, self.suggestions, self.function_row, self.start_visible
+            "x = {}\ny = {}\nwidth = {}\nheight = {}\nopacity = {}\nsuggestions = {}\nfunction_row = {}\ntheme = {}\nstart_visible = {}\n",
+            self.x, self.y, self.width, self.height, self.opacity, self.suggestions, self.function_row, self.theme.name(), self.start_visible
         );
         if let Err(err) = fs::write(Self::path(), text) {
             eprintln!("vboard: could not save config: {err}");

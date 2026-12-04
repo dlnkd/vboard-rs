@@ -3,12 +3,14 @@
 use ksni::blocking::{Handle, TrayMethods};
 use smithay_client_toolkit::reexports::calloop::channel::Sender;
 
+use crate::config::ThemeChoice;
 use crate::Msg;
 
 pub struct Tray {
     pub visible: bool,
     pub suggestions: bool,
     pub function_row: bool,
+    pub theme: ThemeChoice,
     tx: Sender<Msg>,
 }
 
@@ -54,6 +56,23 @@ impl ksni::Tray for Tray {
                 ..Default::default()
             }
             .into(),
+            SubMenu {
+                label: "Theme".into(),
+                submenu: vec![RadioGroup {
+                    selected: ThemeChoice::ALL.iter().position(|t| *t == self.theme).unwrap_or(0),
+                    select: Box::new(|tray: &mut Self, index| {
+                        let _ = tray.tx.send(Msg::Theme(ThemeChoice::ALL[index]));
+                    }),
+                    options: ["Dark", "Light", "Follow system"]
+                        .into_iter()
+                        .map(|label| RadioItem { label: label.into(), ..Default::default() })
+                        .collect(),
+                    ..Default::default()
+                }
+                .into()],
+                ..Default::default()
+            }
+            .into(),
             MenuItem::Separator,
             StandardItem {
                 label: "Quit".into(),
@@ -68,8 +87,8 @@ impl ksni::Tray for Tray {
     }
 }
 
-pub fn spawn(tx: Sender<Msg>, visible: bool, suggestions: bool, function_row: bool) -> Option<Handle<Tray>> {
-    match (Tray { visible, suggestions, function_row, tx }).spawn() {
+pub fn spawn(tx: Sender<Msg>, visible: bool, suggestions: bool, function_row: bool, theme: ThemeChoice) -> Option<Handle<Tray>> {
+    match (Tray { visible, suggestions, function_row, theme, tx }).spawn() {
         Ok(handle) => Some(handle),
         Err(err) => {
             eprintln!("vboard: no tray icon ({err})");
