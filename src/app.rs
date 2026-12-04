@@ -517,6 +517,7 @@ impl App {
         if self.layer.is_some() {
             return;
         }
+        self.fit_to_output();
         let surface = self.compositor.create_surface(&self.qh);
         let layer = self.layer_shell.create_layer_surface(&self.qh, surface, Layer::Overlay, Some("vboard"), None);
         layer.set_anchor(Anchor::TOP | Anchor::LEFT);
@@ -793,6 +794,42 @@ impl App {
             };
             device.set_shape(self.pointer_serial, shape);
         }
+    }
+
+    /// Keeps the panel on the output. After a resolution or scale change, or on
+    /// a smaller monitor, the saved position (or size) may no longer fit, and a
+    /// panel whose move handle is off-screen can't be dragged back.
+    fn fit_to_output(&mut self) {
+        let Some((ow, oh)) = self.output_size() else { return };
+        if self.drag.is_some() || ow <= 0 || oh <= 0 {
+            return;
+        }
+        let (mut w, mut h) = (self.width, self.height);
+        if w as i32 > ow || h as i32 > oh {
+            // Shrink, keeping the panel's shape.
+            let f = (ow as f32 / w as f32).min(oh as f32 / h as f32);
+            w = ((w as f32 * f).floor() as u32).max(MIN_W.min(ow as u32));
+            h = ((h as f32 * f).floor() as u32).max(MIN_H.min(oh as u32));
+        }
+        let x = self.margin.0.clamp(0, (ow - w as i32).max(0));
+        let y = self.margin.1.clamp(0, (oh - h as i32).max(0));
+        if (w, h) == (self.width, self.height) && (x, y) == self.margin {
+            return;
+        }
+        self.width = w;
+        self.height = h;
+        self.margin = (x, y);
+        if let Some(layer) = &self.layer {
+            layer.set_size(w, h);
+            layer.set_margin(y, 0, 0, x);
+            layer.commit();
+        }
+        self.config.x = x;
+        self.config.y = y;
+        self.config.width = w;
+        self.config.height = h;
+        self.config.save();
+        self.dirty = true;
     }
 
     fn output_size(&self) -> Option<(i32, i32)> {
@@ -1162,8 +1199,12 @@ impl OutputHandler for App {
     fn output_state(&mut self) -> &mut OutputState {
         &mut self.output_state
     }
-    fn new_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
-    fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
+    fn new_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {
+        self.fit_to_output();
+    }
+    fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {
+        self.fit_to_output();
+    }
     fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
 }
 
