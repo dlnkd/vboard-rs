@@ -388,9 +388,14 @@ impl App {
     fn update_tray(&self) {
         if let Some(tray) = &self.tray {
             let (visible, suggestions) = (self.layer.is_some(), self.config.suggestions);
-            tray.update(move |t| {
-                t.visible = visible;
-                t.suggestions = suggestions;
+            // ksni's blocking update() waits for the D-Bus round-trip; don't
+            // stall the Wayland event loop on it.
+            let tray = tray.clone();
+            std::thread::spawn(move || {
+                tray.update(move |t| {
+                    t.visible = visible;
+                    t.suggestions = suggestions;
+                });
             });
         }
     }
