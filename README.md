@@ -10,7 +10,7 @@ It was inspired by [vboard](https://github.com/archisman-panigrahi/vboard) but i
 - **Hybrid output:**
   - When a text field is focused, text goes through KWin's **input method** (`zwp_input_method_v1`), so any character can be typed regardless of keyboard layout.
   - Shortcuts (Ctrl/Alt/Super + key), Enter, Backspace, Tab, Esc and the arrow keys go through **uinput**. So does everything in apps without text-input support, such as games and XWayland apps.
-- **Follows your system layout.** Key labels come from the live XKB keymap, and switching layouts in KDE updates them. Dead keys and AltGr work.
+- **Follows your system layout.** Key labels come from the live XKB keymap, and switching layouts in KDE updates them. Dead keys and AltGr work. Layouts that need the ISO key left of Z (`< >` on German and French) get it.
 - **Word suggestions** ranked by frequency, which learn from what you type. Only dictionary words are remembered, and nothing is learned in password fields.
 - A tray icon, plus `--toggle`, `--show`, `--hide` and `--quit` for keyboard shortcuts.
 
@@ -60,7 +60,7 @@ Run `vboard-rs` by hand (without KWin) and it still works, but through uinput on
 |---|---|
 | `src/app.rs` | Wayland setup, input-method handling, pointer input, key logic, drawing |
 | `src/keymap.rs` | Live XKB keymap: labels, character → keystrokes, dead-key composition |
-| `src/layout.rs` | Key grid (function row + ANSI, 15 units wide) |
+| `src/layout.rs` | Key grid (function row + ANSI, plus the ISO key when needed; 15 units wide) |
 | `src/predict.rs` | Frequency-ranked suggestions and learning |
 | `src/render.rs` | Rounded rectangles, icons, glyph cache |
 | `src/modifiers.rs` | One-shot and double-tap-locked modifiers |
