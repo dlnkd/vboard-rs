@@ -14,8 +14,14 @@ if [[ "${1:-}" == "--system" ]]; then
     exit 0
 fi
 
-(cd "$here" && cargo build --release)
-install -Dm 0755 "$here/target/release/vboard-rs" "$HOME/.local/bin/vboard-rs"
+# A release tarball ships a prebuilt binary next to install/; a checkout builds one.
+if [[ -x "$here/vboard-rs" ]]; then
+    bin="$here/vboard-rs"
+else
+    (cd "$here" && cargo build --release)
+    bin="$here/target/release/vboard-rs"
+fi
+install -Dm 0755 "$bin" "$HOME/.local/bin/vboard-rs"
 install -Dm 0644 "$here/data/words.txt" "$HOME/.local/share/vboard-rs/words.txt"
 desktop="$HOME/.local/share/applications/vboard-rs.desktop"
 install -Dm 0644 /dev/stdin "$desktop" <<DESKTOP

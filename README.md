@@ -41,6 +41,8 @@ Requires Rust, `libxkbcommon-devel` and a compositor with layer-shell (KWin 6).
 sudo ./install/install.sh --system  # once: udev rule so your user can use /dev/uinput
 ```
 
+A [release](../../releases) tarball (x86_64) includes a prebuilt binary: unpack it and run the same two commands from inside it. The script uses that binary instead of building, so you don't need Rust.
+
 `install.sh` points KWin's `[Wayland] InputMethod` (in `~/.config/kwinrc`) at `vboard-rs.desktop` and enables the virtual keyboard.
 From then on, KWin starts vboard-rs at login and restarts it if it exits unexpectedly.
 To switch back to a different on-screen keyboard, choose it in System Settings → Keyboard → Virtual Keyboard.
