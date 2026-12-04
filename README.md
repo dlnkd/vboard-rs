@@ -22,8 +22,9 @@ It was inspired by [vboard](https://github.com/archisman-panigrahi/vboard) but i
 | Accept a suggestion | Click it; the word is completed and a space added |
 | Move / resize | Drag the dotted grip / the striped grip (top right) |
 | Hide | `×`, the tray icon, or `vboard-rs --toggle` |
+| Function row (F1–F12, Home, End, Del) | Toggle **Function row** in the tray menu; the other rows fill the space |
 
-Settings are saved in `~/.config/vboard-rs/config` (position, size, opacity, suggestions, visibility at startup).
+Settings are saved in `~/.config/vboard-rs/config` (position, size, opacity, suggestions, function row, visibility at startup).
 Words you've used are saved in `~/.local/share/vboard-rs/learned.txt`.
 
 ## Building and installing
@@ -47,7 +48,7 @@ Run `vboard-rs` by hand (without KWin) and it still works, but through uinput on
 |---|---|
 | `src/app.rs` | Wayland setup, input-method handling, pointer input, key logic, drawing |
 | `src/keymap.rs` | Live XKB keymap: labels, character → keystrokes, dead-key composition |
-| `src/layout.rs` | Key grid (ANSI, 15 units wide) |
+| `src/layout.rs` | Key grid (function row + ANSI, 15 units wide) |
 | `src/predict.rs` | Frequency-ranked suggestions and learning |
 | `src/render.rs` | Rounded rectangles, icons, glyph cache |
 | `src/uinput.rs` | Virtual keyboard device |
