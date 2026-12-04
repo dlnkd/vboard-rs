@@ -11,6 +11,7 @@ pub struct Config {
     pub height: u32,
     pub opacity: f32,
     pub suggestions: bool,
+    pub function_row: bool,
     pub start_visible: bool,
 }
 
@@ -23,6 +24,7 @@ impl Default for Config {
             height: 343,
             opacity: 0.88,
             suggestions: true,
+            function_row: true,
             start_visible: false,
         }
     }
@@ -62,6 +64,7 @@ impl Config {
                 "height" => config.height = value.parse().unwrap_or(config.height),
                 "opacity" => config.opacity = value.parse::<f32>().unwrap_or(config.opacity).clamp(0.3, 1.0),
                 "suggestions" => config.suggestions = value == "true",
+                "function_row" => config.function_row = value == "true",
                 "start_visible" => config.start_visible = value == "true",
                 _ => {}
             }
@@ -72,8 +75,8 @@ impl Config {
     pub fn save(&self) {
         let _ = fs::create_dir_all(config_dir());
         let text = format!(
-            "x = {}\ny = {}\nwidth = {}\nheight = {}\nopacity = {}\nsuggestions = {}\nstart_visible = {}\n",
-            self.x, self.y, self.width, self.height, self.opacity, self.suggestions, self.start_visible
+            "x = {}\ny = {}\nwidth = {}\nheight = {}\nopacity = {}\nsuggestions = {}\nfunction_row = {}\nstart_visible = {}\n",
+            self.x, self.y, self.width, self.height, self.opacity, self.suggestions, self.function_row, self.start_visible
         );
         if let Err(err) = fs::write(Self::path(), text) {
             eprintln!("vboard: could not save config: {err}");

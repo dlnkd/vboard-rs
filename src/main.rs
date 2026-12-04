@@ -17,6 +17,7 @@ pub enum Msg {
     Hide,
     Quit,
     Suggestions(bool),
+    FunctionRow(bool),
     Group(u32),
 }
 

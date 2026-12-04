@@ -1,4 +1,4 @@
-//! Key grid: standard ANSI geometry, 15 units wide, 5 rows.
+//! Key grid: a function row plus standard ANSI geometry, 15 units wide.
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -23,7 +23,9 @@ pub struct Key {
     pub kind: Kind,
 }
 
-pub const ROWS: usize = 5;
+pub const ROWS: usize = 6;
+/// Relative row heights: the function row is shorter than the main rows.
+pub const ROW_WEIGHTS: [f32; ROWS] = [0.7, 1.0, 1.0, 1.0, 1.0, 1.0];
 pub const UNITS: f32 = 15.0;
 
 pub const KEY_ESC: u16 = 1;
@@ -58,6 +60,24 @@ const fn md(code: u16, width: f32, label: &'static str) -> Key {
 
 pub fn rows() -> [Vec<Key>; ROWS] {
     [
+        // F1-F12 Home End Del
+        vec![
+            sp(59, 1.0, "F1"),
+            sp(60, 1.0, "F2"),
+            sp(61, 1.0, "F3"),
+            sp(62, 1.0, "F4"),
+            sp(63, 1.0, "F5"),
+            sp(64, 1.0, "F6"),
+            sp(65, 1.0, "F7"),
+            sp(66, 1.0, "F8"),
+            sp(67, 1.0, "F9"),
+            sp(68, 1.0, "F10"),
+            sp(87, 1.0, "F11"),
+            sp(88, 1.0, "F12"),
+            sp(102, 1.0, "Home"),
+            sp(107, 1.0, "End"),
+            sp(111, 1.0, "Del"),
+        ],
         // ` 1 2 3 4 5 6 7 8 9 0 - =  Backspace
         [41, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
             .into_iter()
@@ -97,11 +117,24 @@ pub fn rows() -> [Vec<Key>; ROWS] {
 /// Codes of the main-block keys every keyboard has (used to prefer them when
 /// several keys could type a character).
 pub fn common_codes() -> Vec<u16> {
-    rows().iter().flatten().map(|k| k.code).collect()
+    rows().iter().skip(1).flatten().map(|k| k.code).collect()
 }
 
 #[cfg(test)]
 mod tests {
+    use evdev::KeyCode;
+
+    #[test]
+    fn function_row_codes_match_evdev() {
+        let expected = [
+            KeyCode::KEY_F1, KeyCode::KEY_F2, KeyCode::KEY_F3, KeyCode::KEY_F4, KeyCode::KEY_F5,
+            KeyCode::KEY_F6, KeyCode::KEY_F7, KeyCode::KEY_F8, KeyCode::KEY_F9, KeyCode::KEY_F10,
+            KeyCode::KEY_F11, KeyCode::KEY_F12, KeyCode::KEY_HOME, KeyCode::KEY_END, KeyCode::KEY_DELETE,
+        ];
+        let codes: Vec<u16> = super::rows()[0].iter().map(|k| k.code).collect();
+        assert_eq!(codes, expected.iter().map(|k| k.0).collect::<Vec<_>>());
+    }
+
     #[test]
     fn rows_are_fifteen_units() {
         for row in super::rows() {

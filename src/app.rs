@@ -248,7 +248,7 @@ pub fn run(force_visible: bool) {
     if predictor.is_empty() {
         eprintln!("vboard: no words.txt found; suggestions disabled");
     }
-    let tray = tray::spawn(tx, config.start_visible, config.suggestions);
+    let tray = tray::spawn(tx, config.start_visible, config.suggestions, config.function_row);
 
     let mut app = App {
         conn: conn.clone(),
@@ -338,6 +338,15 @@ impl App {
                 self.update_suggestions();
                 self.update_tray();
             }
+            Msg::FunctionRow(on) => {
+                self.config.function_row = on;
+                self.config.save();
+                self.hover = None;
+                self.pressed = None;
+                self.stop_repeat();
+                self.dirty = true;
+                self.update_tray();
+            }
             Msg::Group(group) => {
                 self.group = group;
                 if let Some(km) = self.keymap.as_mut() {
@@ -387,7 +396,8 @@ impl App {
 
     fn update_tray(&self) {
         if let Some(tray) = &self.tray {
-            let (visible, suggestions) = (self.layer.is_some(), self.config.suggestions);
+            let (visible, suggestions, function_row) =
+                (self.layer.is_some(), self.config.suggestions, self.config.function_row);
             // ksni's blocking update() waits for the D-Bus round-trip; don't
             // stall the Wayland event loop on it.
             let tray = tray.clone();
@@ -395,6 +405,7 @@ impl App {
                 tray.update(move |t| {
                     t.visible = visible;
                     t.suggestions = suggestions;
+                    t.function_row = function_row;
                 });
             });
         }
@@ -559,8 +570,11 @@ impl App {
         let pad = 6.0;
         let gap = 4.0;
         let unit = (w - 2.0 * pad) / layout::UNITS;
-        let strip_h = (h - 2.0 * pad) / (layout::ROWS as f32 + 0.8) * 0.8;
-        let row_h = (h - 2.0 * pad - strip_h) / layout::ROWS as f32;
+        // Row 0 is the function row, which can be turned off from the tray.
+        let first_row = if self.config.function_row { 0 } else { 1 };
+        let weights: f32 = layout::ROW_WEIGHTS[first_row..].iter().sum();
+        let strip_h = (h - 2.0 * pad) / (weights + 0.8) * 0.8;
+        let row_h = (h - 2.0 * pad - strip_h) / weights;
         let mut hits = Vec::new();
 
         let mut x = pad;
@@ -576,13 +590,15 @@ impl App {
         strip(0.75, Target::Resize, &mut hits);
         strip(0.75, Target::Hide, &mut hits);
 
-        for (r, row) in self.rows.iter().enumerate() {
-            let y = pad + strip_h + r as f32 * row_h;
+        let mut y = pad + strip_h;
+        for (r, row) in self.rows.iter().enumerate().skip(first_row) {
+            let height = row_h * layout::ROW_WEIGHTS[r];
             let mut x = pad;
             for (i, key) in row.iter().enumerate() {
-                hits.push((x + gap / 2.0, y + gap / 2.0, unit * key.width - gap, row_h - gap, Target::Key(r, i)));
+                hits.push((x + gap / 2.0, y + gap / 2.0, unit * key.width - gap, height - gap, Target::Key(r, i)));
                 x += unit * key.width;
             }
+            y += height;
         }
         self.hits = hits;
     }
@@ -627,7 +643,8 @@ impl App {
         let bg = Rgba(Theme::BG.0, Theme::BG.1, Theme::BG.2, alpha);
         self.renderer.fill_round_rect(&mut pixmap, 0.0, 0.0, pw as f32, ph as f32, 12.0 * f, bg);
 
-        let unit_h = self.hits.iter().find(|h| matches!(h.4, Target::Key(..))).map_or(40.0, |h| h.3);
+        // Size text from a main-row key, not the shorter function row.
+        let unit_h = self.hits.iter().find(|h| h.4 == Target::Key(1, 0)).map_or(40.0, |h| h.3);
         let font_px = (unit_h * 0.42).clamp(9.0, 30.0) * f;
         let shift = self.shift_active();
         let caps = self.caps;
