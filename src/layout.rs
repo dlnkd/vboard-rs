@@ -1,4 +1,5 @@
-//! Key grid: a function row plus standard ANSI geometry, 15 units wide.
+//! Key grid: a function row plus standard ANSI geometry, 15 units wide, with
+//! the ISO key left of Z when the layout needs it (`< > |` on German, French).
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -66,6 +67,8 @@ pub const KEY_TAB: u16 = 15;
 pub const KEY_ENTER: u16 = 28;
 pub const KEY_SPACE: u16 = 57;
 pub const KEY_CAPSLOCK: u16 = 58;
+/// The ISO key between left Shift and Z.
+pub const KEY_102ND: u16 = 86;
 
 pub const MOD_SHIFT_L: u16 = 42;
 pub const MOD_SHIFT_R: u16 = 54;
@@ -90,7 +93,9 @@ const fn md(code: u16, width: f32, label: &'static str) -> Key {
     Key { code, width, kind: Kind::Modifier(label) }
 }
 
-pub fn rows() -> [Vec<Key>; ROWS] {
+/// The key rows; `iso` adds the key left of Z, taking width from left Shift.
+pub fn rows(iso: bool) -> [Vec<Key>; ROWS] {
+    let shift_l: &[Key] = if iso { &[md(MOD_SHIFT_L, 1.25, "Shift"), ch(KEY_102ND)] } else { &[md(MOD_SHIFT_L, 2.25, "Shift")] };
     [
         // F1-F12 Home End Del
         vec![
@@ -126,8 +131,10 @@ pub fn rows() -> [Vec<Key>; ROWS] {
             .chain([30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40].into_iter().map(ch))
             .chain([sp(KEY_ENTER, 2.25, "Enter")])
             .collect(),
-        // Shift Z X C V B N M , . / Shift ↑
-        std::iter::once(md(MOD_SHIFT_L, 2.25, "Shift"))
+        // Shift (ISO key) Z X C V B N M , . / Shift ↑
+        shift_l
+            .iter()
+            .copied()
             .chain([44, 45, 46, 47, 48, 49, 50, 51, 52, 53].into_iter().map(ch))
             .chain([md(MOD_SHIFT_R, 1.75, "Shift"), sp(103, 1.0, "↑")])
             .collect(),
@@ -149,7 +156,7 @@ pub fn rows() -> [Vec<Key>; ROWS] {
 /// Codes of the main-block keys every keyboard has (used to prefer them when
 /// several keys could type a character).
 pub fn common_codes() -> Vec<u16> {
-    rows().iter().skip(1).flatten().map(|k| k.code).collect()
+    rows(false).iter().skip(1).flatten().map(|k| k.code).collect()
 }
 
 #[cfg(test)]
@@ -163,7 +170,7 @@ mod tests {
             KeyCode::KEY_F6, KeyCode::KEY_F7, KeyCode::KEY_F8, KeyCode::KEY_F9, KeyCode::KEY_F10,
             KeyCode::KEY_F11, KeyCode::KEY_F12, KeyCode::KEY_HOME, KeyCode::KEY_END, KeyCode::KEY_DELETE,
         ];
-        let codes: Vec<u16> = super::rows()[0].iter().map(|k| k.code).collect();
+        let codes: Vec<u16> = super::rows(false)[0].iter().map(|k| k.code).collect();
         assert_eq!(codes, expected.iter().map(|k| k.0).collect::<Vec<_>>());
     }
 
@@ -201,7 +208,7 @@ mod tests {
 
     #[test]
     fn rows_are_fifteen_units() {
-        for row in super::rows() {
+        for row in super::rows(false).into_iter().chain(super::rows(true)) {
             let total: f32 = row.iter().map(|k| k.width).sum();
             assert!((total - super::UNITS).abs() < 1e-4, "row width {total}");
         }

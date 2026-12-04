@@ -397,7 +397,7 @@ pub fn run(mode: Mode) -> bool {
         im_serial: None,
         im_sensitive: false,
         uinput: if keyboard { Uinput::new() } else { Uinput::disabled() },
-        rows: layout::rows(),
+        rows: layout::rows(false),
         mods: ModState::default(),
         double_click: crate::config::double_click_interval(),
         caps: false,
@@ -508,8 +508,23 @@ impl App {
                 if let Some(km) = self.keymap.as_mut() {
                     km.set_group(group);
                 }
+                self.refresh_rows();
                 self.dirty = true;
             }
+        }
+    }
+
+    /// Rebuilds the rows for the active layout: with the ISO key left of Z
+    /// when that layout needs it.
+    fn refresh_rows(&mut self) {
+        let iso = self.keymap.as_mut().is_some_and(|km| km.needs_iso_key());
+        let rows = layout::rows(iso);
+        if rows[4].len() != self.rows[4].len() {
+            self.rows = rows;
+            self.hover = None;
+            self.pressed = None;
+            self.stop_repeat();
+            self.dirty = true;
         }
     }
 
@@ -1286,6 +1301,7 @@ impl KeyboardHandler for App {
             Some(mut km) => {
                 km.set_group(self.group);
                 self.keymap = Some(km);
+                self.refresh_rows();
             }
             None => eprintln!("vboard: could not parse the system keymap"),
         }

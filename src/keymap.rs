@@ -203,6 +203,32 @@ impl SystemKeymap {
         }
     }
 
+    /// Whether the ISO key left of Z has a character (unshifted or shifted)
+    /// that no key of the ANSI block shows: `< >` on German or French, `\ |`
+    /// on UK. AltGr levels don't count: they aren't labeled, so a character
+    /// reachable only through them (French Shift+AltGr+Z for `<`) is as good as
+    /// missing.
+    pub fn needs_iso_key(&mut self) -> bool {
+        let iso = crate::layout::KEY_102ND as u32 + XKB_OFFSET;
+        let ansi: Vec<u32> = self.common_codes.iter().map(|&c| c as u32 + XKB_OFFSET).collect();
+        for shift in [false, true] {
+            let sym = self.translate(iso, self.mods(shift, false, false));
+            if xkb::keysym_to_utf32(sym) == 0 {
+                continue;
+            }
+            let shown = ansi.iter().any(|&kc| {
+                [false, true].iter().any(|&s| {
+                    let mods = self.mods(s, false, false);
+                    self.translate(kc, mods) == sym
+                })
+            });
+            if !shown {
+                return true;
+            }
+        }
+        false
+    }
+
     /// Physical key acting as AltGr in the active layout.
     pub fn level3_code(&self) -> Option<u16> {
         self.level3_code
@@ -284,7 +310,14 @@ impl SystemKeymap {
 
     fn refresh_level3(&mut self) {
         let sym = xkb::keysym_from_name("ISO_Level3_Shift", xkb::KEYSYM_NO_FLAGS);
-        let codes: Vec<u16> = self.candidates(sym).iter().map(|kc| (kc - XKB_OFFSET) as u16).collect();
+        // Only keys that are AltGr in the active group: with "us,de", right Alt
+        // is AltGr in German but plain Alt in US.
+        let codes: Vec<u16> = self
+            .candidates(sym)
+            .into_iter()
+            .filter(|&kc| self.translate(kc, 0) == sym)
+            .map(|kc| (kc - XKB_OFFSET) as u16)
+            .collect();
         self.level3_code = if codes.contains(&KEY_RIGHTALT) {
             Some(KEY_RIGHTALT)
         } else {
@@ -457,6 +490,26 @@ mod tests {
         match km.press(18, true, false) {
             Typed::Text(t) => assert_eq!(t, "E"),
             _ => panic!("expected E"),
+        }
+    }
+
+    #[test]
+    fn iso_key_only_where_needed() {
+        for (layout, want) in [("us", false), ("de", true), ("fr", true), ("gb", true), ("ru", true), ("ch", true)] {
+            assert_eq!(keymap_for(layout, "").needs_iso_key(), want, "{layout}");
+        }
+        // The second group of a multi-layout keymap is checked on its own.
+        let mut km = keymap_for("us,de", "");
+        assert!(!km.needs_iso_key());
+        km.set_group(1);
+        assert!(km.needs_iso_key());
+        km.set_group(0);
+        assert!(!km.needs_iso_key());
+        // Other layouts in the keymap don't leak in (French alone needs it too).
+        let mut km = keymap_for("de,fr,ru,us", "");
+        for (group, want) in [(0, true), (1, true), (2, true), (3, false)] {
+            km.set_group(group);
+            assert_eq!(km.needs_iso_key(), want, "group {group}");
         }
     }
 }
