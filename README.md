@@ -59,3 +59,7 @@ Run `vboard-rs` by hand (without KWin) and it still works, but through uinput on
 
 - `data/words.txt` comes from [FrequencyWords](https://github.com/hermitdave/FrequencyWords) by Hermit Dave (English 50k list, built from OpenSubtitles), licensed **CC BY-SA 4.0**. It has been filtered against the Hunspell en_US dictionary, and common contractions were added.
 - Inspired by [vboard](https://github.com/archisman-panigrahi/vboard) by mdev588 and Archisman Panigrahi. No code from it is used.
+
+## License
+
+The code is licensed under the [MIT License](LICENSE). `data/words.txt` stays under its own license, CC BY-SA 4.0 (see Credits).
