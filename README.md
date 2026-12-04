@@ -1,0 +1,61 @@
+# vboard-rs
+
+A small, fast, mouse-driven on-screen keyboard for **KDE Plasma on Wayland**, written in Rust.
+It was inspired by [vboard](https://github.com/archisman-panigrahi/vboard) but is a from-scratch rewrite.
+
+- **About 25 MB of memory, a 3.3 MB binary, and no CPU use while idle.** No GUI toolkit: it talks to Wayland directly and draws with tiny-skia and fontdue.
+- **A floating panel you can place anywhere** (wlr layer-shell). It stays on top and never steals focus, and needs no window rules.
+- **Hybrid output:**
+  - When a text field is focused, text goes through KWin's **input method** (`zwp_input_method_v1`), so any character can be typed regardless of keyboard layout.
+  - Shortcuts (Ctrl/Alt/Super + key), Enter, Backspace, Tab, Esc and the arrow keys go through **uinput**. So does everything in apps without text-input support, such as games and XWayland apps.
+- **Follows your system layout.** Key labels come from the live XKB keymap, and switching layouts in KDE updates them. Dead keys and AltGr work.
+- **Word suggestions** ranked by frequency, which learn from what you type. Only dictionary words are remembered, and nothing is learned in password fields.
+- A tray icon, plus `--toggle`, `--show`, `--hide` and `--quit` for keyboard shortcuts.
+
+## Using it
+
+| Action | How |
+|---|---|
+| Type a key | Left-click |
+| Shifted character | Right-click a key, or tap Shift first |
+| Modifiers | Shift/Ctrl/Alt/Super apply to the next key only (tap again to cancel) |
+| Accept a suggestion | Click it; the word is completed and a space added |
+| Move / resize | Drag the dotted grip / the striped grip (top right) |
+| Hide | `×`, the tray icon, or `vboard-rs --toggle` |
+
+Settings are saved in `~/.config/vboard-rs/config` (position, size, opacity, suggestions, visibility at startup).
+Words you've used are saved in `~/.local/share/vboard-rs/learned.txt`.
+
+## Building and installing
+
+Requires Rust, `libxkbcommon-devel` and a compositor with layer-shell (KWin 6).
+
+```sh
+./install/install.sh                # build, install to ~/.local, register as KWin's input method
+sudo ./install/install.sh --system  # once: udev rule so your user can use /dev/uinput
+```
+
+`install.sh` points KWin's `[Wayland] InputMethod` (in `~/.config/kwinrc`) at `vboard-rs.desktop` and enables the virtual keyboard.
+From then on, KWin starts vboard-rs at login and restarts it if it exits unexpectedly.
+To switch back to a different on-screen keyboard, choose it in System Settings → Keyboard → Virtual Keyboard.
+
+Run `vboard-rs` by hand (without KWin) and it still works, but through uinput only.
+
+## Layout of the code
+
+| File | What it does |
+|---|---|
+| `src/app.rs` | Wayland setup, input-method handling, pointer input, key logic, drawing |
+| `src/keymap.rs` | Live XKB keymap: labels, character → keystrokes, dead-key composition |
+| `src/layout.rs` | Key grid (ANSI, 15 units wide) |
+| `src/predict.rs` | Frequency-ranked suggestions and learning |
+| `src/render.rs` | Rounded rectangles, icons, glyph cache |
+| `src/uinput.rs` | Virtual keyboard device |
+| `src/tray.rs`, `src/ipc.rs`, `src/kde.rs`, `src/config.rs` | Tray icon, `--toggle` socket, KDE layout tracking, settings |
+
+`cargo test` round-trips every character through real XKB layouts: US, US-International, German (with and without dead keys), French, Swedish, Russian, and multi-layout setups, each with Caps Lock on and off.
+
+## Credits
+
+- `data/words.txt` comes from [FrequencyWords](https://github.com/hermitdave/FrequencyWords) by Hermit Dave (English 50k list, built from OpenSubtitles), licensed **CC BY-SA 4.0**. It has been filtered against the Hunspell en_US dictionary, and common contractions were added.
+- Inspired by [vboard](https://github.com/archisman-panigrahi/vboard) by mdev588 and Archisman Panigrahi. No code from it is used.

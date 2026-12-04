@@ -1,0 +1,82 @@
+//! ~/.config/vboard-rs/config: simple `key = value` lines.
+
+use std::fs;
+use std::path::PathBuf;
+
+#[derive(Clone, Debug)]
+pub struct Config {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+    pub opacity: f32,
+    pub suggestions: bool,
+    pub start_visible: bool,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Config {
+            x: 45,
+            y: 45,
+            width: 936,
+            height: 343,
+            opacity: 0.88,
+            suggestions: true,
+            start_visible: false,
+        }
+    }
+}
+
+pub fn config_dir() -> PathBuf {
+    std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".config"))
+        .join("vboard-rs")
+}
+
+pub fn data_dir() -> PathBuf {
+    std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/share"))
+        .join("vboard-rs")
+}
+
+impl Config {
+    fn path() -> PathBuf {
+        config_dir().join("config")
+    }
+
+    pub fn load() -> Self {
+        let mut config = Config::default();
+        let Ok(text) = fs::read_to_string(Self::path()) else {
+            return config;
+        };
+        for line in text.lines() {
+            let Some((key, value)) = line.split_once('=') else { continue };
+            let value = value.trim();
+            match key.trim() {
+                "x" => config.x = value.parse().unwrap_or(config.x),
+                "y" => config.y = value.parse().unwrap_or(config.y),
+                "width" => config.width = value.parse().unwrap_or(config.width),
+                "height" => config.height = value.parse().unwrap_or(config.height),
+                "opacity" => config.opacity = value.parse::<f32>().unwrap_or(config.opacity).clamp(0.3, 1.0),
+                "suggestions" => config.suggestions = value == "true",
+                "start_visible" => config.start_visible = value == "true",
+                _ => {}
+            }
+        }
+        config
+    }
+
+    pub fn save(&self) {
+        let _ = fs::create_dir_all(config_dir());
+        let text = format!(
+            "x = {}\ny = {}\nwidth = {}\nheight = {}\nopacity = {}\nsuggestions = {}\nstart_visible = {}\n",
+            self.x, self.y, self.width, self.height, self.opacity, self.suggestions, self.start_visible
+        );
+        if let Err(err) = fs::write(Self::path(), text) {
+            eprintln!("vboard: could not save config: {err}");
+        }
+    }
+}

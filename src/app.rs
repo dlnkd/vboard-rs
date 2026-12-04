@@ -1,0 +1,1021 @@
+//! The keyboard: a layer-shell panel driven by the mouse. Text goes through
+//! the Wayland input method when a text field is focused, uinput otherwise.
+
+use std::time::Duration;
+
+use smithay_client_toolkit::{
+    compositor::{CompositorHandler, CompositorState, FrameCallbackData},
+    delegate_registry,
+    dispatch2::Dispatch2,
+    output::{OutputHandler, OutputState},
+    reexports::{
+        calloop::{
+            channel::{self, Channel},
+            timer::{TimeoutAction, Timer},
+            EventLoop, LoopHandle, RegistrationToken,
+        },
+        calloop_wayland_source::WaylandSource,
+        client::{
+            backend::ObjectData,
+            globals::registry_queue_init,
+            protocol::{wl_keyboard, wl_output, wl_pointer, wl_seat, wl_shm, wl_surface},
+            Connection, QueueHandle,
+        },
+        protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::{Shape, WpCursorShapeDeviceV1},
+    },
+    registry::{ProvidesRegistryState, RegistryState},
+    registry_handlers,
+    seat::{
+        relative_pointer::{RelativeMotionEvent, RelativePointerHandler, RelativePointerState},
+        keyboard::{KeyEvent, KeyboardHandler, Keymap, Keysym, Modifiers, RawModifiers},
+        pointer::{cursor_shape::CursorShapeManager, PointerEvent, PointerEventKind, PointerHandler},
+        Capability, SeatHandler, SeatState,
+    },
+    shell::{
+        wlr_layer::{Anchor, KeyboardInteractivity, Layer, LayerShell, LayerShellHandler, LayerSurface, LayerSurfaceConfigure},
+        WaylandSurface,
+    },
+    shm::{slot::SlotPool, Shm, ShmHandler},
+};
+use std::sync::Arc;
+use tiny_skia::Pixmap;
+use wayland_protocols::wp::relative_pointer::zv1::client::zwp_relative_pointer_v1::ZwpRelativePointerV1;
+use wayland_protocols::wp::input_method::zv1::client::{
+    zwp_input_method_context_v1::{self, ZwpInputMethodContextV1},
+    zwp_input_method_v1::{self, ZwpInputMethodV1},
+};
+
+use crate::config::{data_dir, Config};
+use crate::keymap::{self, SystemKeymap, Typed};
+use crate::layout::{self, Key, Kind};
+use crate::predict::Predictor;
+use crate::render::{copy_to_argb, Renderer, Rgba};
+use crate::uinput::Uinput;
+use crate::{ipc, kde, tray, Msg};
+
+const BTN_LEFT: u32 = 0x110;
+const BTN_RIGHT: u32 = 0x111;
+const REPEAT_DELAY: Duration = Duration::from_millis(400);
+const REPEAT_INTERVAL: Duration = Duration::from_millis(100);
+const SUGGESTION_SLOTS: usize = 5;
+const MIN_W: u32 = 420;
+const MIN_H: u32 = 170;
+// zwp_text_input_v1 content purpose / hints
+const PURPOSE_PASSWORD: u32 = 8;
+const HINT_SENSITIVE: u32 = 0x40 | 0x80;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Target {
+    Key(usize, usize),
+    Suggestion(usize),
+    Esc,
+    Move,
+    Resize,
+    Hide,
+}
+
+enum Drag {
+    /// Moved with relative pointer deltas (surface-local positions shift as it moves).
+    Move { offset: (f64, f64), start_margin: (i32, i32) },
+    /// The top-left corner stays put, so surface-local positions stay valid.
+    Resize { start_local: (f64, f64), start_size: (u32, u32) },
+}
+
+struct Theme;
+impl Theme {
+    const BG: Rgba = Rgba(18, 22, 29, 255);
+    const KEY: Rgba = Rgba(46, 54, 68, 255);
+    const KEY_SPECIAL: Rgba = Rgba(36, 43, 55, 255);
+    const KEY_HOVER: Rgba = Rgba(62, 72, 90, 255);
+    const KEY_PRESSED: Rgba = Rgba(88, 101, 126, 255);
+    const ACCENT: Rgba = Rgba(61, 123, 217, 255);
+    const COMMAND: Rgba = Rgba(194, 40, 40, 255);
+    const TEXT: Rgba = Rgba(236, 240, 246, 255);
+    const TEXT_DIM: Rgba = Rgba(150, 160, 176, 255);
+    const SUGGESTION: Rgba = Rgba(30, 36, 47, 255);
+}
+
+pub struct App {
+    conn: Connection,
+    qh: QueueHandle<App>,
+    registry_state: RegistryState,
+    seat_state: SeatState,
+    output_state: OutputState,
+    compositor: CompositorState,
+    layer_shell: LayerShell,
+    shm: Shm,
+    cursor_shapes: Option<CursorShapeManager>,
+    cursor_device: Option<WpCursorShapeDeviceV1>,
+    loop_handle: LoopHandle<'static, App>,
+
+    layer: Option<LayerSurface>,
+    pool: Option<SlotPool>,
+    configured: bool,
+    width: u32,
+    height: u32,
+    scale: i32,
+    frame_pending: bool,
+    dirty: bool,
+    margin: (i32, i32),
+
+    pointer: Option<wl_pointer::WlPointer>,
+    pointer_serial: u32,
+    relative_state: RelativePointerState,
+    relative_pointer: Option<ZwpRelativePointerV1>,
+    keyboard: Option<wl_keyboard::WlKeyboard>,
+    pointer_pos: (f64, f64),
+    hover: Option<Target>,
+    pressed: Option<Target>,
+    drag: Option<Drag>,
+    repeat: Option<RegistrationToken>,
+
+    keymap: Option<SystemKeymap>,
+    group: u32,
+    im_ctx: Option<ZwpInputMethodContextV1>,
+    im_serial: Option<u32>,
+    im_sensitive: bool,
+    uinput: Uinput,
+
+    rows: [Vec<Key>; layout::ROWS],
+    mods: Vec<u16>,
+    caps: bool,
+
+    predictor: Predictor,
+    word: String,
+    suggestions: Vec<String>,
+
+    config: Config,
+    tray: Option<ksni::blocking::Handle<tray::Tray>>,
+    renderer: Renderer,
+    hits: Vec<(f32, f32, f32, f32, Target)>,
+    exit: bool,
+}
+
+// ---------------------------------------------------------------- input method
+
+struct ImData;
+struct ImContextData;
+
+impl Dispatch2<ZwpInputMethodV1, App> for ImData {
+    fn event(&self, app: &mut App, _: &ZwpInputMethodV1, event: zwp_input_method_v1::Event, _: &Connection, _: &QueueHandle<App>) {
+        match event {
+            zwp_input_method_v1::Event::Activate { id } => {
+                app.im_ctx = Some(id);
+                app.im_serial = None;
+                app.im_sensitive = false;
+                app.end_word(false);
+            }
+            zwp_input_method_v1::Event::Deactivate { context } => {
+                if app.im_ctx.as_ref() == Some(&context) {
+                    app.im_ctx = None;
+                    app.im_serial = None;
+                    app.end_word(false);
+                }
+                context.destroy();
+            }
+            _ => {}
+        }
+    }
+
+    fn event_created_child(opcode: u16, qh: &QueueHandle<App>) -> Arc<dyn ObjectData> {
+        match opcode {
+            zwp_input_method_v1::EVT_ACTIVATE_OPCODE => qh.make_data::<ZwpInputMethodContextV1, _>(ImContextData),
+            _ => panic!("unexpected child object for zwp_input_method_v1 opcode {opcode}"),
+        }
+    }
+}
+
+impl Dispatch2<ZwpInputMethodContextV1, App> for ImContextData {
+    fn event(
+        &self,
+        app: &mut App,
+        ctx: &ZwpInputMethodContextV1,
+        event: zwp_input_method_context_v1::Event,
+        _: &Connection,
+        _: &QueueHandle<App>,
+    ) {
+        if app.im_ctx.as_ref() != Some(ctx) {
+            return;
+        }
+        match event {
+            zwp_input_method_context_v1::Event::CommitState { serial } => app.im_serial = Some(serial),
+            zwp_input_method_context_v1::Event::ContentType { hint, purpose } => {
+                app.im_sensitive = purpose == PURPOSE_PASSWORD || hint & HINT_SENSITIVE != 0;
+            }
+            zwp_input_method_context_v1::Event::Reset => app.end_word(false),
+            _ => {}
+        }
+    }
+}
+
+// ---------------------------------------------------------------- setup
+
+pub fn run(force_visible: bool) {
+    let conn = Connection::connect_to_env().expect("vboard: cannot connect to Wayland");
+    let (globals, event_queue) = registry_queue_init::<App>(&conn).expect("registry");
+    let qh = event_queue.handle();
+    let mut event_loop: EventLoop<App> = EventLoop::try_new().expect("event loop");
+    let loop_handle = event_loop.handle();
+    WaylandSource::new(conn.clone(), event_queue).insert(loop_handle.clone()).expect("wayland source");
+
+    let compositor = CompositorState::bind(&globals, &qh).expect("wl_compositor");
+    let layer_shell = LayerShell::bind(&globals, &qh).expect("vboard needs zwlr_layer_shell_v1");
+    let shm = Shm::bind(&globals, &qh).expect("wl_shm");
+    let cursor_shapes = CursorShapeManager::bind(&globals, &qh).ok();
+    let input_method = globals.bind::<ZwpInputMethodV1, App, ImData>(&qh, 1..=1, ImData).ok();
+    eprintln!(
+        "vboard: input method {}",
+        if input_method.is_some() { "available (launched by KWin)" } else { "not available; using uinput only" }
+    );
+
+    let (tx, rx): (channel::Sender<Msg>, Channel<Msg>) = channel::channel();
+    loop_handle
+        .insert_source(rx, |event, _, app: &mut App| {
+            if let channel::Event::Msg(msg) = event {
+                app.handle_msg(msg);
+            }
+        })
+        .expect("channel");
+    ipc::listen(tx.clone());
+    kde::watch_layout(tx.clone());
+
+    let config = Config::load();
+    let words = [data_dir().join("words.txt"), std::path::PathBuf::from("/usr/share/vboard-rs/words.txt")]
+        .into_iter()
+        .chain(std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.join("../../data/words.txt"))))
+        .find(|path| path.exists());
+    let predictor = Predictor::load(words, data_dir().join("learned.txt"));
+    if predictor.is_empty() {
+        eprintln!("vboard: no words.txt found; suggestions disabled");
+    }
+    let tray = tray::spawn(tx, config.start_visible, config.suggestions);
+
+    let mut app = App {
+        conn: conn.clone(),
+        qh: qh.clone(),
+        registry_state: RegistryState::new(&globals),
+        seat_state: SeatState::new(&globals, &qh),
+        output_state: OutputState::new(&globals, &qh),
+        compositor,
+        layer_shell,
+        shm,
+        cursor_shapes,
+        cursor_device: None,
+        loop_handle,
+        layer: None,
+        pool: None,
+        configured: false,
+        width: config.width,
+        height: config.height,
+        scale: 1,
+        frame_pending: false,
+        dirty: false,
+        margin: (config.x, config.y),
+        pointer: None,
+        pointer_serial: 0,
+        relative_state: RelativePointerState::bind(&globals, &qh),
+        relative_pointer: None,
+        keyboard: None,
+        pointer_pos: (0.0, 0.0),
+        hover: None,
+        pressed: None,
+        drag: None,
+        repeat: None,
+        keymap: None,
+        group: 0,
+        im_ctx: None,
+        im_serial: None,
+        im_sensitive: false,
+        uinput: Uinput::new(),
+        rows: layout::rows(),
+        mods: Vec::new(),
+        caps: false,
+        predictor,
+        word: String::new(),
+        suggestions: Vec::new(),
+        config,
+        tray,
+        renderer: Renderer::new(),
+        hits: Vec::new(),
+        exit: false,
+    };
+    if force_visible || app.config.start_visible {
+        app.show();
+    }
+
+    while !app.exit {
+        if let Err(err) = event_loop.dispatch(None, &mut app) {
+            eprintln!("vboard: event loop error: {err}");
+            break;
+        }
+        if app.dirty && !app.frame_pending {
+            app.draw();
+        }
+        let _ = app.conn.flush();
+    }
+    app.predictor.save();
+    app.config.save();
+}
+
+// ---------------------------------------------------------------- behaviour
+
+impl App {
+    fn handle_msg(&mut self, msg: Msg) {
+        match msg {
+            Msg::Toggle => {
+                if self.layer.is_some() {
+                    self.hide();
+                } else {
+                    self.show();
+                }
+            }
+            Msg::Show => self.show(),
+            Msg::Hide => self.hide(),
+            Msg::Quit => self.exit = true,
+            Msg::Suggestions(on) => {
+                self.config.suggestions = on;
+                self.config.save();
+                self.update_suggestions();
+                self.update_tray();
+            }
+            Msg::Group(group) => {
+                self.group = group;
+                if let Some(km) = self.keymap.as_mut() {
+                    km.set_group(group);
+                }
+                self.dirty = true;
+            }
+        }
+    }
+
+    fn show(&mut self) {
+        if self.layer.is_some() {
+            return;
+        }
+        let surface = self.compositor.create_surface(&self.qh);
+        let layer = self.layer_shell.create_layer_surface(&self.qh, surface, Layer::Overlay, Some("vboard"), None);
+        layer.set_anchor(Anchor::TOP | Anchor::LEFT);
+        layer.set_exclusive_zone(-1);
+        layer.set_keyboard_interactivity(KeyboardInteractivity::None);
+        layer.set_margin(self.margin.1, 0, 0, self.margin.0);
+        layer.set_size(self.width, self.height);
+        layer.commit();
+        self.layer = Some(layer);
+        self.configured = false;
+        self.frame_pending = false;
+        self.config.start_visible = true;
+        self.update_tray();
+    }
+
+    fn hide(&mut self) {
+        if self.layer.is_none() {
+            return;
+        }
+        self.stop_repeat();
+        self.drag = None;
+        self.pressed = None;
+        self.hover = None;
+        self.layer = None;
+        self.pool = None;
+        self.configured = false;
+        self.frame_pending = false;
+        self.config.start_visible = false;
+        self.config.save();
+        self.predictor.save();
+        self.update_tray();
+    }
+
+    fn update_tray(&self) {
+        if let Some(tray) = &self.tray {
+            let (visible, suggestions) = (self.layer.is_some(), self.config.suggestions);
+            tray.update(move |t| {
+                t.visible = visible;
+                t.suggestions = suggestions;
+            });
+        }
+    }
+
+    fn command_active(&self) -> bool {
+        self.mods.iter().any(|&m| !layout::is_shift(m))
+    }
+
+    fn shift_active(&self) -> bool {
+        self.mods.iter().any(|&m| layout::is_shift(m))
+    }
+
+    fn clear_mods(&mut self) {
+        self.mods.clear();
+    }
+
+    /// Type text: through the input method when a text field is focused,
+    /// otherwise as uinput key presses on the system layout.
+    fn type_text(&mut self, text: &str) {
+        if let (Some(ctx), Some(serial)) = (&self.im_ctx, self.im_serial) {
+            ctx.commit_string(serial, text.to_string());
+            return;
+        }
+        let Some(km) = self.keymap.as_mut() else { return };
+        let level3 = km.level3_code();
+        for ch in text.chars() {
+            let Some((strokes, _)) = km.plan_char(ch, false) else { continue };
+            for stroke in strokes {
+                let mut held = Vec::new();
+                if stroke.shift {
+                    held.push(keymap::shift_code());
+                }
+                if stroke.level3 {
+                    held.extend(level3);
+                }
+                self.uinput.tap(stroke.code, &held);
+            }
+        }
+    }
+
+    fn end_word(&mut self, learn: bool) {
+        if learn && !self.im_sensitive && self.word.chars().count() > 1 {
+            self.predictor.learn(&self.word);
+        }
+        self.word.clear();
+        self.update_suggestions();
+    }
+
+    fn update_suggestions(&mut self) {
+        self.suggestions = if self.config.suggestions && !self.im_sensitive && !self.word.is_empty() {
+            self.predictor.suggest(&self.word, SUGGESTION_SLOTS)
+        } else {
+            Vec::new()
+        };
+        self.dirty = true;
+    }
+
+    fn accept_suggestion(&mut self, index: usize) {
+        let Some(suggestion) = self.suggestions.get(index).cloned() else { return };
+        let typed = std::mem::take(&mut self.word);
+        if let Some(rest) = suggestion.strip_prefix(typed.as_str()) {
+            self.type_text(&format!("{rest} "));
+        } else if let (Some(ctx), Some(serial)) = (&self.im_ctx, self.im_serial) {
+            // e.g. "dont" -> "don't": replace the typed word.
+            ctx.delete_surrounding_text(-(typed.len() as i32), typed.len() as u32);
+            ctx.commit_string(serial, format!("{suggestion} "));
+        } else {
+            for _ in typed.chars() {
+                self.uinput.tap(layout::KEY_BACKSPACE, &[]);
+            }
+            self.type_text(&format!("{suggestion} "));
+        }
+        self.word = suggestion;
+        self.end_word(true);
+        self.clear_mods();
+    }
+
+    fn perform_key(&mut self, row: usize, index: usize, shifted_click: bool) {
+        let key = self.rows[row][index];
+        match key.kind {
+            Kind::Modifier(_) => {
+                if let Some(pos) = self.mods.iter().position(|&m| m == key.code) {
+                    self.mods.remove(pos);
+                } else {
+                    self.mods.push(key.code);
+                }
+            }
+            Kind::Caps => {
+                self.caps = !self.caps;
+                if let Some(km) = self.keymap.as_mut() {
+                    km.reset_compose();
+                }
+            }
+            Kind::Special(_) => {
+                let held = self.mods.clone();
+                self.uinput.tap(key.code, &held);
+                let pending = self.keymap.as_ref().is_some_and(|km| km.compose_pending());
+                if key.code == layout::KEY_BACKSPACE && !self.command_active() {
+                    if pending {
+                        self.keymap.as_mut().map(|km| km.reset_compose());
+                    } else {
+                        self.word.pop();
+                        self.update_suggestions();
+                    }
+                } else {
+                    let learn = matches!(key.code, layout::KEY_ENTER | layout::KEY_TAB);
+                    self.end_word(learn);
+                }
+                self.clear_mods();
+            }
+            Kind::Space | Kind::Char => {
+                if self.command_active() || self.keymap.is_none() {
+                    let mut held = self.mods.clone();
+                    if shifted_click && !self.shift_active() {
+                        held.push(keymap::shift_code());
+                    }
+                    self.uinput.tap(key.code, &held);
+                    self.end_word(false);
+                } else {
+                    let shift = shifted_click || self.shift_active();
+                    let caps = self.caps;
+                    let typed = self.keymap.as_mut().map(|km| km.press(key.code, shift, caps));
+                    if let Some(Typed::Text(text)) = typed {
+                        self.type_text(&text);
+                        if text.chars().all(|c| c.is_alphabetic() || c == '\'') {
+                            self.word.push_str(&text);
+                            self.update_suggestions();
+                        } else {
+                            self.end_word(true);
+                        }
+                    }
+                }
+                self.clear_mods();
+            }
+        }
+        self.dirty = true;
+    }
+
+    fn start_repeat(&mut self, row: usize, index: usize) {
+        self.stop_repeat();
+        let timer = Timer::from_duration(REPEAT_DELAY);
+        self.repeat = self
+            .loop_handle
+            .insert_source(timer, move |_, _, app: &mut App| {
+                app.perform_key(row, index, false);
+                TimeoutAction::ToDuration(REPEAT_INTERVAL)
+            })
+            .ok();
+    }
+
+    fn stop_repeat(&mut self) {
+        if let Some(token) = self.repeat.take() {
+            self.loop_handle.remove(token);
+        }
+    }
+
+    // ------------------------------------------------------------ geometry
+
+    fn layout_hits(&mut self) {
+        let (w, h) = (self.width as f32, self.height as f32);
+        let pad = 6.0;
+        let gap = 4.0;
+        let unit = (w - 2.0 * pad) / layout::UNITS;
+        let strip_h = (h - 2.0 * pad) / (layout::ROWS as f32 + 0.8) * 0.8;
+        let row_h = (h - 2.0 * pad - strip_h) / layout::ROWS as f32;
+        let mut hits = Vec::new();
+
+        let mut x = pad;
+        let mut strip = |width: f32, target: Target, hits: &mut Vec<_>| {
+            hits.push((x + gap / 2.0, pad + gap / 2.0, unit * width - gap, strip_h - gap, target));
+            x += unit * width;
+        };
+        strip(1.25, Target::Esc, &mut hits);
+        for i in 0..SUGGESTION_SLOTS {
+            strip(11.25 / SUGGESTION_SLOTS as f32, Target::Suggestion(i), &mut hits);
+        }
+        strip(1.0, Target::Move, &mut hits);
+        strip(0.75, Target::Resize, &mut hits);
+        strip(0.75, Target::Hide, &mut hits);
+
+        for (r, row) in self.rows.iter().enumerate() {
+            let y = pad + strip_h + r as f32 * row_h;
+            let mut x = pad;
+            for (i, key) in row.iter().enumerate() {
+                hits.push((x + gap / 2.0, y + gap / 2.0, unit * key.width - gap, row_h - gap, Target::Key(r, i)));
+                x += unit * key.width;
+            }
+        }
+        self.hits = hits;
+    }
+
+    fn hit(&self, (px, py): (f64, f64)) -> Option<Target> {
+        let (px, py) = (px as f32, py as f32);
+        self.hits
+            .iter()
+            .find(|(x, y, w, h, _)| px >= *x && px < x + w && py >= *y && py < y + h)
+            .map(|hit| hit.4)
+    }
+
+    fn set_cursor(&self, target: Option<Target>) {
+        if let Some(device) = &self.cursor_device {
+            let shape = match target {
+                Some(Target::Move) => Shape::Move,
+                Some(Target::Resize) => Shape::NwseResize,
+                _ => Shape::Default,
+            };
+            device.set_shape(self.pointer_serial, shape);
+        }
+    }
+
+    fn output_size(&self) -> Option<(i32, i32)> {
+        self.output_state.outputs().find_map(|o| self.output_state.info(&o)?.logical_size)
+    }
+
+    // ------------------------------------------------------------ drawing
+
+    fn draw(&mut self) {
+        let Some(layer) = self.layer.clone() else { return };
+        if !self.configured {
+            return;
+        }
+        self.layout_hits();
+        let s = self.scale.max(1);
+        let f = s as f32;
+        let (pw, ph) = (self.width as i32 * s, self.height as i32 * s);
+        let Some(mut pixmap) = Pixmap::new(pw as u32, ph as u32) else { return };
+
+        let alpha = (self.config.opacity * 255.0) as u8;
+        let bg = Rgba(Theme::BG.0, Theme::BG.1, Theme::BG.2, alpha);
+        self.renderer.fill_round_rect(&mut pixmap, 0.0, 0.0, pw as f32, ph as f32, 12.0 * f, bg);
+
+        let unit_h = self.hits.iter().find(|h| matches!(h.4, Target::Key(..))).map_or(40.0, |h| h.3);
+        let font_px = (unit_h * 0.42).clamp(9.0, 30.0) * f;
+        let shift = self.shift_active();
+        let caps = self.caps;
+        let layout_name = self.keymap.as_ref().map(|km| km.layout_name()).unwrap_or_default();
+
+        for &(x, y, w, h, target) in &self.hits.clone() {
+            let (x, y, w, h) = (x * f, y * f, w * f, h * f);
+            let hovered = self.hover == Some(target);
+            let pressed = self.pressed == Some(target);
+            let mut text_color = Theme::TEXT;
+            let mut small = false;
+            let (mut fill, label): (Rgba, String) = match target {
+                Target::Key(r, i) => {
+                    let key = self.rows[r][i];
+                    match key.kind {
+                        Kind::Char => {
+                            let label = self
+                                .keymap
+                                .as_mut()
+                                .and_then(|km| km.label(key.code, shift, caps))
+                                .unwrap_or_default();
+                            (Theme::KEY, label)
+                        }
+                        Kind::Space => {
+                            small = true;
+                            text_color = Theme::TEXT_DIM;
+                            (Theme::KEY, layout_name.clone())
+                        }
+                        Kind::Special(label) => {
+                            let label = if label == "⌫" && !self.renderer.has_glyph('⌫') { "Bksp" } else { label };
+                            small = label.chars().count() > 1;
+                            (Theme::KEY_SPECIAL, label.to_string())
+                        }
+                        Kind::Modifier(label) => {
+                            small = true;
+                            let fill = if !self.mods.contains(&key.code) {
+                                Theme::KEY_SPECIAL
+                            } else if layout::is_shift(key.code) {
+                                Theme::ACCENT
+                            } else {
+                                Theme::COMMAND
+                            };
+                            (fill, label.to_string())
+                        }
+                        Kind::Caps => {
+                            small = true;
+                            (if caps { Theme::ACCENT } else { Theme::KEY_SPECIAL }, "Caps".to_string())
+                        }
+                    }
+                }
+                Target::Suggestion(i) => {
+                    small = true;
+                    (Theme::SUGGESTION, self.suggestions.get(i).cloned().unwrap_or_default())
+                }
+                Target::Esc => {
+                    small = true;
+                    (Theme::KEY_SPECIAL, "Esc".to_string())
+                }
+                Target::Move => (Theme::SUGGESTION, "@move".to_string()),
+                Target::Resize => (Theme::SUGGESTION, "@resize".to_string()),
+                Target::Hide => {
+                    text_color = Theme::TEXT_DIM;
+                    (Theme::SUGGESTION, "×".to_string())
+                }
+            };
+            let empty_suggestion = matches!(target, Target::Suggestion(_)) && label.is_empty();
+            if pressed {
+                fill = Theme::KEY_PRESSED;
+            } else if hovered && !empty_suggestion {
+                fill = Theme::KEY_HOVER;
+            }
+            self.renderer.fill_round_rect(&mut pixmap, x, y, w, h, 6.0 * f, fill);
+            if hovered && !empty_suggestion {
+                self.renderer.stroke_round_rect(&mut pixmap, x + 0.5, y + 0.5, w - 1.0, h - 1.0, 6.0 * f, 1.0 * f, Theme::ACCENT);
+            }
+            if self.draw_icon(&mut pixmap, &label, x, y, w, h, f) {
+                continue;
+            }
+            if !label.is_empty() {
+                let px = if small { font_px * 0.72 } else { font_px };
+                self.renderer.text_centered(&mut pixmap, &label, x + w / 2.0, y + h / 2.0, w - 6.0 * f, px, text_color);
+            }
+        }
+
+        let pool = match self.pool.as_mut() {
+            Some(pool) => pool,
+            None => match SlotPool::new((pw * ph * 4) as usize, &self.shm) {
+                Ok(pool) => self.pool.insert(pool),
+                Err(err) => {
+                    eprintln!("vboard: shm pool: {err}");
+                    return;
+                }
+            },
+        };
+        let Ok((buffer, canvas)) = pool.create_buffer(pw, ph, pw * 4, wl_shm::Format::Argb8888) else { return };
+        copy_to_argb(&pixmap, canvas);
+        let surface = layer.wl_surface();
+        surface.set_buffer_scale(s);
+        surface.damage_buffer(0, 0, pw, ph);
+        surface.frame(&self.qh, FrameCallbackData(surface.clone()));
+        if buffer.attach_to(surface).is_err() {
+            return;
+        }
+        layer.commit();
+        self.frame_pending = true;
+        self.dirty = false;
+    }
+
+    /// Vector icons for labels the UI font may not have. True if drawn.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_icon(&self, pixmap: &mut Pixmap, label: &str, x: f32, y: f32, w: f32, h: f32, f: f32) -> bool {
+        let (cx, cy) = (x + w / 2.0, y + h / 2.0);
+        let r = (w.min(h) * 0.18).max(4.0 * f);
+        let color = Theme::TEXT;
+        let dim = Theme::TEXT_DIM;
+        match label {
+            "↑" => self.renderer.fill_polygon(pixmap, &[(cx, cy - r), (cx + r, cy + r * 0.6), (cx - r, cy + r * 0.6)], color),
+            "↓" => self.renderer.fill_polygon(pixmap, &[(cx, cy + r), (cx + r, cy - r * 0.6), (cx - r, cy - r * 0.6)], color),
+            "←" => self.renderer.fill_polygon(pixmap, &[(cx - r, cy), (cx + r * 0.6, cy - r), (cx + r * 0.6, cy + r)], color),
+            "→" => self.renderer.fill_polygon(pixmap, &[(cx + r, cy), (cx - r * 0.6, cy - r), (cx - r * 0.6, cy + r)], color),
+            "@move" => {
+                // 2x3 grip dots
+                for dx in [-0.45, 0.45] {
+                    for dy in [-0.9, 0.0, 0.9] {
+                        let (px, py) = (cx + dx * r, cy + dy * r);
+                        self.renderer.fill_round_rect(pixmap, px - 1.6 * f, py - 1.6 * f, 3.2 * f, 3.2 * f, 1.6 * f, dim);
+                    }
+                }
+            }
+            "@resize" => {
+                for k in [0.0, 0.6, 1.2] {
+                    let o = r * k;
+                    self.renderer.line(pixmap, (cx + r - o, cy + r), (cx + r, cy + r - o), 1.4 * f, dim);
+                }
+                self.renderer.line(pixmap, (cx - r, cy + r), (cx + r, cy - r), 1.4 * f, dim);
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    // ------------------------------------------------------------ pointer
+
+    fn on_press(&mut self, button: u32) {
+        let Some(target) = self.hit(self.pointer_pos) else { return };
+        self.pressed = Some(target);
+        self.dirty = true;
+        match target {
+            Target::Key(r, i) => {
+                let right = button == BTN_RIGHT;
+                let kind = self.rows[r][i].kind;
+                if right && !matches!(kind, Kind::Char) {
+                    return;
+                }
+                self.perform_key(r, i, right);
+                if !right && matches!(kind, Kind::Char | Kind::Space | Kind::Special(_)) {
+                    self.start_repeat(r, i);
+                }
+            }
+            Target::Suggestion(i) if button == BTN_LEFT => self.accept_suggestion(i),
+            Target::Esc if button == BTN_LEFT => {
+                self.uinput.tap(layout::KEY_ESC, &[]);
+                self.end_word(false);
+            }
+            Target::Move if button == BTN_LEFT => {
+                self.drag = Some(Drag::Move { offset: (0.0, 0.0), start_margin: self.margin });
+            }
+            Target::Resize if button == BTN_LEFT => {
+                self.drag = Some(Drag::Resize { start_local: self.pointer_pos, start_size: (self.width, self.height) });
+            }
+            Target::Hide if button == BTN_LEFT => {
+                self.pressed = None;
+                self.hide();
+            }
+            _ => {}
+        }
+    }
+
+    fn on_release(&mut self) {
+        self.stop_repeat();
+        if self.drag.take().is_some() {
+            self.config.x = self.margin.0;
+            self.config.y = self.margin.1;
+            self.config.width = self.width;
+            self.config.height = self.height;
+            self.config.save();
+        }
+        self.pressed = None;
+        self.dirty = true;
+    }
+
+    fn on_motion(&mut self) {
+        if let Some(Drag::Resize { start_local, start_size }) = &self.drag {
+            let w = (start_size.0 as f64 + self.pointer_pos.0 - start_local.0).max(MIN_W as f64) as u32;
+            let h = (start_size.1 as f64 + self.pointer_pos.1 - start_local.1).max(MIN_H as f64) as u32;
+            if (w, h) != (self.width, self.height) {
+                if let Some(layer) = &self.layer {
+                    layer.set_size(w, h);
+                    layer.commit();
+                }
+            }
+            return;
+        }
+        if self.drag.is_some() {
+            return;
+        }
+        let hover = self.hit(self.pointer_pos);
+        if hover != self.hover {
+            self.hover = hover;
+            self.set_cursor(hover);
+            self.dirty = true;
+        }
+    }
+
+    fn on_relative_motion(&mut self, delta: (f64, f64)) {
+        let Some(Drag::Move { offset, start_margin }) = self.drag.as_mut() else { return };
+        offset.0 += delta.0;
+        offset.1 += delta.1;
+        let mut x = start_margin.0 + offset.0.round() as i32;
+        let mut y = start_margin.1 + offset.1.round() as i32;
+        if let Some((ow, oh)) = self.output_size() {
+            x = x.clamp(0, (ow - self.width as i32).max(0));
+            y = y.clamp(0, (oh - self.height as i32).max(0));
+        }
+        if (x, y) != self.margin {
+            self.margin = (x, y);
+            if let Some(layer) = &self.layer {
+                layer.set_margin(y, 0, 0, x);
+                layer.commit();
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- Wayland handlers
+
+impl CompositorHandler for App {
+    fn scale_factor_changed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, factor: i32) {
+        if factor != self.scale {
+            self.scale = factor;
+            self.pool = None;
+            self.dirty = true;
+        }
+    }
+    fn transform_changed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: wl_output::Transform) {}
+    fn frame(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: u32) {
+        self.frame_pending = false;
+    }
+    fn surface_enter(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: &wl_output::WlOutput) {}
+    fn surface_leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: &wl_output::WlOutput) {}
+}
+
+impl OutputHandler for App {
+    fn output_state(&mut self) -> &mut OutputState {
+        &mut self.output_state
+    }
+    fn new_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
+    fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
+    fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
+}
+
+impl LayerShellHandler for App {
+    fn closed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &LayerSurface) {
+        self.layer = None;
+        self.pool = None;
+        self.configured = false;
+        self.update_tray();
+    }
+
+    fn configure(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &LayerSurface, configure: LayerSurfaceConfigure, _: u32) {
+        if configure.new_size.0 > 0 {
+            self.width = configure.new_size.0;
+        }
+        if configure.new_size.1 > 0 {
+            self.height = configure.new_size.1;
+        }
+        self.configured = true;
+        self.frame_pending = false;
+        self.dirty = true;
+    }
+}
+
+impl SeatHandler for App {
+    fn seat_state(&mut self) -> &mut SeatState {
+        &mut self.seat_state
+    }
+    fn new_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
+    fn new_capability(&mut self, _: &Connection, qh: &QueueHandle<Self>, seat: wl_seat::WlSeat, capability: Capability) {
+        if capability == Capability::Keyboard && self.keyboard.is_none() {
+            // Only used to receive the system keymap; this surface never takes focus.
+            self.keyboard = self.seat_state.get_keyboard(qh, &seat, None).ok();
+        }
+        if capability == Capability::Pointer && self.pointer.is_none() {
+            if let Ok(pointer) = self.seat_state.get_pointer(qh, &seat) {
+                self.cursor_device = self.cursor_shapes.as_ref().map(|m| m.get_shape_device(&pointer, qh));
+                self.relative_pointer = self.relative_state.get_relative_pointer(&pointer, qh).ok();
+                self.pointer = Some(pointer);
+            }
+        }
+    }
+    fn remove_capability(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat, capability: Capability) {
+        if capability == Capability::Keyboard {
+            if let Some(kb) = self.keyboard.take() {
+                kb.release();
+            }
+        }
+        if capability == Capability::Pointer {
+            if let Some(pointer) = self.pointer.take() {
+                pointer.release();
+            }
+            self.cursor_device = None;
+            self.relative_pointer = None;
+        }
+    }
+    fn remove_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
+}
+
+impl KeyboardHandler for App {
+    fn enter(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: &wl_surface::WlSurface, _: u32, _: &[u32], _: &[Keysym]) {}
+    fn leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: &wl_surface::WlSurface, _: u32) {}
+    fn press_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, _: KeyEvent) {}
+    fn repeat_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, _: KeyEvent) {}
+    fn release_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, _: KeyEvent) {}
+    fn update_modifiers(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_keyboard::WlKeyboard,
+        _: u32,
+        _: Modifiers,
+        _: RawModifiers,
+        _: u32,
+    ) {
+    }
+    fn update_keymap(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, keymap: Keymap<'_>) {
+        match SystemKeymap::from_string(keymap.as_string(), layout::common_codes()) {
+            Some(mut km) => {
+                km.set_group(self.group);
+                self.keymap = Some(km);
+            }
+            None => eprintln!("vboard: could not parse the system keymap"),
+        }
+        self.dirty = true;
+    }
+}
+
+impl PointerHandler for App {
+    fn pointer_frame(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_pointer::WlPointer, events: &[PointerEvent]) {
+        let Some(surface) = self.layer.as_ref().map(|l| l.wl_surface().clone()) else { return };
+        for event in events {
+            if event.surface != surface {
+                continue;
+            }
+            self.pointer_pos = event.position;
+            match event.kind {
+                PointerEventKind::Enter { serial } => {
+                    self.pointer_serial = serial;
+                    self.on_motion();
+                    self.set_cursor(self.hover);
+                }
+                PointerEventKind::Leave { .. } => {
+                    if self.drag.is_none() {
+                        self.hover = None;
+                        self.dirty = true;
+                    }
+                }
+                PointerEventKind::Motion { .. } => self.on_motion(),
+                PointerEventKind::Press { button, .. } => self.on_press(button),
+                PointerEventKind::Release { .. } => self.on_release(),
+                PointerEventKind::Axis { .. } => {}
+            }
+        }
+    }
+}
+
+impl RelativePointerHandler for App {
+    fn relative_pointer_motion(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &ZwpRelativePointerV1, _: &wl_pointer::WlPointer, event: RelativeMotionEvent) {
+        self.on_relative_motion(event.delta);
+    }
+}
+
+impl ShmHandler for App {
+    fn shm_state(&mut self) -> &mut Shm {
+        &mut self.shm
+    }
+}
+
+impl ProvidesRegistryState for App {
+    fn registry(&mut self) -> &mut RegistryState {
+        &mut self.registry_state
+    }
+    registry_handlers![OutputState, SeatState];
+}
+
+delegate_registry!(App);
+smithay_client_toolkit::delegate_dispatch2!(App);

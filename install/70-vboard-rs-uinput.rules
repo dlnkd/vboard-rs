@@ -1,0 +1,2 @@
+# Let the logged-in user's vboard-rs create a virtual keyboard via /dev/uinput.
+KERNEL=="uinput", SUBSYSTEM=="misc", MODE="0660", GROUP="input", TAG+="uaccess"
