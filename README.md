@@ -20,7 +20,8 @@ It was inspired by [vboard](https://github.com/archisman-panigrahi/vboard) but i
 | Shifted character | Right-click a key, or tap Shift first |
 | Modifiers | Shift/Ctrl/Alt/Super apply to the next key only (tap again to cancel) |
 | Accept a suggestion | Click it; the word is completed and a space added |
-| Move / resize | Drag the dotted grip / the striped grip (top right) |
+| Move | Drag the dotted grip (top right) |
+| Resize | Drag the arrow grip: keeps keyboard proportions (square keys). For free resizing, tap on-screen Shift first or right-drag the grip |
 | Hide | `×`, the tray icon, or `vboard-rs --toggle` |
 | Function row (F1–F12, Home, End, Del) | Toggle **Function row** in the tray menu; the other rows fill the space |
 
