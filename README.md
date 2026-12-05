@@ -5,14 +5,14 @@ It was inspired by [vboard](https://github.com/archisman-panigrahi/vboard) but i
 
 ![vboard-rs, default dark theme](docs/screenshot.png)
 
-- **About 25 MB of memory, a 3.3 MB binary, and no CPU use while idle.** No GUI toolkit: it talks to Wayland directly and draws with tiny-skia and fontdue.
+- **About 25 MB of memory, a 3.5 MB binary, and no CPU use while idle.** No GUI toolkit: it talks to Wayland directly and draws with tiny-skia and fontdue.
 - **A floating panel you can place anywhere** (wlr layer-shell). It stays on top and never steals focus, and needs no window rules.
 - **Hybrid output:**
   - When a text field is focused, text goes through KWin's **input method** (`zwp_input_method_v1`), so any character can be typed regardless of keyboard layout.
   - Shortcuts (Ctrl/Alt/Super + key), Enter, Backspace, Tab, Esc and the arrow keys go through **uinput**. So does everything in apps without text-input support, such as games and XWayland apps.
 - **Follows your system layout.** Key labels come from the live XKB keymap, and switching layouts in KDE updates them. Dead keys and AltGr work. Layouts that need the ISO key left of Z (`< >` on German and French) get it.
 - **Word suggestions** ranked by frequency, which learn from what you type. Only dictionary words are remembered, and nothing is learned in password fields.
-- A tray icon, plus `--toggle`, `--show`, `--hide` and `--quit` for keyboard shortcuts.
+- A tray icon (show/hide, settings, About), plus `--toggle`, `--show`, `--hide` and `--quit` for keyboard shortcuts.
 
 ## Using it
 
@@ -26,11 +26,13 @@ It was inspired by [vboard](https://github.com/archisman-panigrahi/vboard) but i
 | Move | Drag the dotted grip (top right) |
 | Resize | Drag the arrow grip: keeps keyboard proportions (square keys). For free resizing, tap on-screen Shift first or right-drag the grip |
 | Hide | `×`, the tray icon, or `vboard-rs --toggle` |
+| Use another monitor | It opens on the monitor the pointer is on and can't be dragged across. Hide it, move the pointer to the other monitor, and show it again |
 | Theme | **Theme** in the tray menu: Dark (default), Light, or Follow system (switches live with KDE's light/dark setting) |
 | Function row (F1–F12, Home, End, Del) | Toggle **Function row** in the tray menu; the other rows fill the space |
 
-Settings are saved in `~/.config/vboard-rs/config` (position, size, opacity, suggestions, function row, theme, visibility at startup).
+Settings are saved in `~/.config/vboard-rs/config` (position, size, opacity, suggestions, function row, theme, and whether it was showing, which it restores at login; it shows on first run).
 Words you've used are saved in `~/.local/share/vboard-rs/learned.txt`.
+If a monitor change leaves the saved position or size off-screen, the keyboard moves (and if needed shrinks) to fit.
 
 ## Building and installing
 
@@ -46,12 +48,14 @@ sudo apt install cargo pkg-config libxkbcommon-dev               # Ubuntu / Debi
 sudo ./install/install.sh --system  # once: udev rule so your user can use /dev/uinput
 ```
 
-A [release](../../releases) tarball (x86_64) includes a prebuilt binary: unpack it and run the same two commands from inside it. The script uses that binary instead of building, so you don't need Rust.
+A [release](../../releases) tarball (x86_64) includes a prebuilt binary: unpack it and run the same two commands from inside it. The script uses that binary instead of building, so you don't need Rust. The prebuilt binary needs glibc 2.43 or newer (Fedora 44, Ubuntu/Kubuntu 26.04).
+
+Without the uinput rule, text still types but Enter, Backspace, Tab, Esc, the arrows and shortcuts don't; vboard-rs shows a notification saying so. If KDE Connect or Steam is installed, your user may already have uinput access and the rule changes nothing.
 
 `install.sh` points KWin's `[Wayland] InputMethod` (in `~/.config/kwinrc`) at `vboard-rs.desktop` and enables the virtual keyboard.
 From then on, KWin starts vboard-rs at login and restarts it if it exits unexpectedly.
-After `vboard-rs --quit` it stays stopped: to start it again, log out and back in, or pick it again in System Settings → Keyboard → Virtual Keyboard.
-To switch back to a different on-screen keyboard, choose it in System Settings → Keyboard → Virtual Keyboard.
+After `vboard-rs --quit` it stays stopped until you log out and back in.
+System Settings → Keyboard → Virtual Keyboard switches between vboard-rs and other on-screen keyboards (choosing vboard-rs there also starts it again).
 
 Run `vboard-rs` by hand (without KWin) and it still works, but through uinput only.
 
@@ -75,11 +79,11 @@ Your settings (`~/.config/vboard-rs`) and learned words (`~/.local/share/vboard-
 | `src/render.rs` | Rounded rectangles, icons, glyph cache |
 | `src/modifiers.rs` | One-shot and double-tap-locked modifiers |
 | `src/uinput.rs` | Virtual keyboard device |
-| `src/tray.rs`, `src/ipc.rs`, `src/kde.rs`, `src/config.rs` | Tray icon, `--toggle` socket, KDE layout and light/dark tracking, settings |
+| `src/tray.rs`, `src/ipc.rs`, `src/kde.rs`, `src/config.rs` | Tray icon and About dialog (via kdialog), `--toggle` socket, KDE layout and light/dark tracking and notifications, settings |
 
-`vboard-rs --render-png FILE [dark|light] [typed-word]` draws the keyboard with default settings to a PNG; that's how `docs/screenshot.png` is made.
+`vboard-rs --render-png FILE [dark|light] [typed-word]` draws the keyboard with default settings to a PNG; `docs/screenshot.png` is `--render-png docs/screenshot.png dark hel`.
 
-`cargo test` round-trips every character through real XKB layouts: US, US-International, German (with and without dead keys), French, Swedish, Russian, and multi-layout setups, each with Caps Lock on and off.
+`cargo test` round-trips every character through real XKB layouts: US, US-International, German (with and without dead keys), French, Swedish, Russian, and multi-layout setups, each with Caps Lock on and off. It also checks which layouts get the ISO key.
 
 ## Credits
 
