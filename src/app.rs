@@ -42,6 +42,11 @@ use smithay_client_toolkit::{
 use std::sync::Arc;
 use tiny_skia::Pixmap;
 use wayland_protocols::wp::relative_pointer::zv1::client::zwp_relative_pointer_v1::ZwpRelativePointerV1;
+use wayland_protocols::wp::fractional_scale::v1::client::{
+    wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1,
+    wp_fractional_scale_v1::{self, WpFractionalScaleV1},
+};
+use wayland_protocols::wp::viewporter::client::{wp_viewport::WpViewport, wp_viewporter::WpViewporter};
 use wayland_protocols::wp::input_method::zv1::client::{
     zwp_input_method_context_v1::{self, ZwpInputMethodContextV1},
     zwp_input_method_v1::{self, ZwpInputMethodV1},
@@ -152,6 +157,13 @@ pub struct App {
     width: u32,
     height: u32,
     scale: i32,
+    /// Fractional scaling (wp_fractional_scale_v1 + wp_viewporter): KWin's
+    /// preferred scale in 120ths, 0 until it says. With it the buffer is drawn
+    /// at the exact output scale instead of rounded up and shrunk by KWin.
+    fractional_manager: Option<WpFractionalScaleManagerV1>,
+    viewporter: Option<WpViewporter>,
+    fractional: Option<(WpFractionalScaleV1, WpViewport)>,
+    scale120: u32,
     frame_pending: bool,
     dirty: bool,
     margin: (i32, i32),
@@ -212,6 +224,30 @@ pub struct App {
 
 struct ImData;
 struct ImContextData;
+
+/// User data for protocol objects that send no events vboard-rs needs.
+struct ProtocolData;
+
+impl Dispatch2<WpFractionalScaleManagerV1, App> for ProtocolData {
+    fn event(&self, _: &mut App, _: &WpFractionalScaleManagerV1, _: <WpFractionalScaleManagerV1 as wayland_client::Proxy>::Event, _: &Connection, _: &QueueHandle<App>) {}
+}
+impl Dispatch2<WpViewporter, App> for ProtocolData {
+    fn event(&self, _: &mut App, _: &WpViewporter, _: <WpViewporter as wayland_client::Proxy>::Event, _: &Connection, _: &QueueHandle<App>) {}
+}
+impl Dispatch2<WpViewport, App> for ProtocolData {
+    fn event(&self, _: &mut App, _: &WpViewport, _: <WpViewport as wayland_client::Proxy>::Event, _: &Connection, _: &QueueHandle<App>) {}
+}
+impl Dispatch2<WpFractionalScaleV1, App> for ProtocolData {
+    fn event(&self, app: &mut App, _: &WpFractionalScaleV1, event: wp_fractional_scale_v1::Event, _: &Connection, _: &QueueHandle<App>) {
+        if let wp_fractional_scale_v1::Event::PreferredScale { scale } = event
+            && scale != app.scale120
+        {
+            app.scale120 = scale;
+            app.pool = None;
+            app.dirty = true;
+        }
+    }
+}
 
 /// A wl_display.sync after moving the panel: once done, KWin has applied the move.
 struct MoveSync;
@@ -388,6 +424,10 @@ pub fn run(mode: Mode) -> bool {
         width: config.width.clamp(MIN_W, MAX_SIDE),
         height: config.height.clamp(MIN_H, MAX_SIDE),
         scale: 1,
+        fractional_manager: globals.bind(&qh, 1..=1, ProtocolData).ok(),
+        viewporter: globals.bind(&qh, 1..=1, ProtocolData).ok(),
+        fractional: None,
+        scale120: 0,
         frame_pending: false,
         dirty: false,
         margin: (config.x.max(0), config.y.max(0)),
@@ -477,7 +517,7 @@ fn render_to_file(app: &mut App, event_loop: &mut EventLoop<App>, path: &str, wo
     app.height = layout::proportional_height(1000.0, app.config.function_row).round() as u32;
     app.word = word.to_string();
     app.update_suggestions();
-    let Some(pixmap) = app.render_pixmap(1) else { return false };
+    let Some(pixmap) = app.render_pixmap(1.0) else { return false };
     match pixmap.save_png(path) {
         Ok(()) => {
             eprintln!("vboard: wrote {path} ({}x{})", app.width, app.height);
@@ -561,6 +601,12 @@ impl App {
         }
         self.fit_to_output();
         let surface = self.compositor.create_surface(&self.qh);
+        if let (Some(manager), Some(viewporter)) = (&self.fractional_manager, &self.viewporter) {
+            self.fractional = Some((
+                manager.get_fractional_scale(&surface, &self.qh, ProtocolData),
+                viewporter.get_viewport(&surface, &self.qh, ProtocolData),
+            ));
+        }
         let layer = self.layer_shell.create_layer_surface(&self.qh, surface, Layer::Overlay, Some("vboard"), None);
         layer.set_anchor(Anchor::TOP | Anchor::LEFT);
         layer.set_exclusive_zone(-1);
@@ -579,6 +625,14 @@ impl App {
         self.update_tray();
     }
 
+    /// Destroy the per-surface scaling objects (before the surface goes).
+    fn drop_fractional(&mut self) {
+        if let Some((fractional, viewport)) = self.fractional.take() {
+            fractional.destroy();
+            viewport.destroy();
+        }
+    }
+
     fn hide(&mut self) {
         if self.layer.is_none() {
             return;
@@ -587,6 +641,7 @@ impl App {
         self.drag = None;
         self.pressed = None;
         self.hover = None;
+        self.drop_fractional();
         self.layer = None;
         self.panel_output = None;
         self.pool = None;
@@ -970,9 +1025,10 @@ impl App {
         if !self.configured {
             return;
         }
-        let s = self.scale.max(1);
-        let (pw, ph) = (self.width as i32 * s, self.height as i32 * s);
-        let Some(pixmap) = self.render_pixmap(s) else { return };
+        let fractional = self.fractional.is_some() && self.scale120 > 0;
+        let f = if fractional { self.scale120 as f32 / 120.0 } else { self.scale.max(1) as f32 };
+        let Some(pixmap) = self.render_pixmap(f) else { return };
+        let (pw, ph) = (pixmap.width() as i32, pixmap.height() as i32);
 
         let pool = match self.pool.as_mut() {
             Some(pool) => pool,
@@ -987,7 +1043,13 @@ impl App {
         let Ok((buffer, canvas)) = pool.create_buffer(pw, ph, pw * 4, wl_shm::Format::Argb8888) else { return };
         copy_to_argb(&pixmap, canvas);
         let surface = layer.wl_surface();
-        surface.set_buffer_scale(s);
+        match &self.fractional {
+            Some((_, viewport)) if fractional => {
+                surface.set_buffer_scale(1);
+                viewport.set_destination(self.width as i32, self.height as i32);
+            }
+            _ => surface.set_buffer_scale(self.scale.max(1)),
+        }
         surface.damage_buffer(0, 0, pw, ph);
         surface.frame(&self.qh, FrameCallbackData(surface.clone()));
         if buffer.attach_to(surface).is_err() {
@@ -998,12 +1060,11 @@ impl App {
         self.dirty = false;
     }
 
-    /// Paint the whole keyboard at buffer scale `s`.
-    fn render_pixmap(&mut self, s: i32) -> Option<Pixmap> {
+    /// Paint the whole keyboard at scale `f` (buffer pixels per surface unit).
+    fn render_pixmap(&mut self, f: f32) -> Option<Pixmap> {
         self.layout_hits();
         let p = self.palette();
-        let f = s as f32;
-        let (pw, ph) = (self.width as i32 * s, self.height as i32 * s);
+        let (pw, ph) = ((self.width as f32 * f).round() as i32, (self.height as f32 * f).round() as i32);
         let mut pixmap = Pixmap::new(pw as u32, ph as u32)?;
 
         let alpha = (self.config.opacity * 255.0) as u8;
@@ -1341,6 +1402,7 @@ impl OutputHandler for App {
 
 impl LayerShellHandler for App {
     fn closed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &LayerSurface) {
+        self.drop_fractional();
         self.layer = None;
         self.panel_output = None;
         self.drag = None;

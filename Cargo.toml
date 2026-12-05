@@ -14,7 +14,7 @@ ksni = { version = "0.3.8", default-features = false, features = ["blocking", "a
 smithay-client-toolkit = { version = "0.21.1", default-features = false, features = ["calloop", "xkbcommon"] }
 tiny-skia = "0.12.0"
 wayland-client = "0.31"
-wayland-protocols = { version = "0.32", features = ["client", "unstable"] }
+wayland-protocols = { version = "0.32", features = ["client", "unstable", "staging"] }
 xkbcommon = "0.9.0"
 zbus = { version = "5", default-features = false, features = ["blocking-api", "async-io"] }
 
