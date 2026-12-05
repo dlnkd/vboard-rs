@@ -10,7 +10,8 @@ It was inspired by [vboard](https://github.com/archisman-panigrahi/vboard) but i
 - **Hybrid output:**
   - When a text field is focused, text goes through KWin's **input method** (`zwp_input_method_v1`), so any character can be typed regardless of keyboard layout.
   - Shortcuts (Ctrl/Alt/Super + key), Enter, Backspace, Tab, Esc and the arrow keys go through **uinput**. So does everything in apps without text-input support, such as games and XWayland apps.
-- **Follows your system layout.** Key labels come from the live XKB keymap, and switching layouts in KDE updates them. Dead keys and AltGr work. Layouts that need the ISO key left of Z (`< >` on German and French) get it.
+- **Follows your system layout.** Key labels come from the live XKB keymap, and switching layouts in KDE updates them. Dead keys and AltGr work. Layouts that need the ISO key left of Z (`< >` on German and French) get it, and layouts that use right Alt as AltGr get an AltGr key.
+- **Laid out for one pointer.** No right Shift, Ctrl or Super (one pointer never needs a second copy), so the space bar is wide and ↑ sits right above ↓.
 - **Word suggestions** ranked by frequency, which learn from what you type. Only dictionary words are remembered, and nothing is learned in password fields.
 - A tray icon (show/hide, settings, About), plus `--toggle`, `--show`, `--hide` and `--quit` for keyboard shortcuts.
 
@@ -28,7 +29,7 @@ It was inspired by [vboard](https://github.com/archisman-panigrahi/vboard) but i
 | Hide | `×`, the tray icon, or `vboard-rs --toggle` |
 | Use another monitor | It opens on the monitor the pointer is on and can't be dragged across. Hide it, move the pointer to the other monitor, and show it again |
 | Theme | **Theme** in the tray menu: Dark (default), Light, or Follow system (switches live with KDE's light/dark setting) |
-| Function row (F1–F12, Home, End, Del) | Toggle **Function row** in the tray menu; the other rows fill the space |
+| Function row (F1–F12, Home, End, Del) | Off by default. Toggle **Function row** in the tray menu; the other rows make room for it |
 
 Settings are saved in `~/.config/vboard-rs/config` (position, size, opacity, suggestions, function row, theme, and whether it was showing, which it restores at login; it shows on first run).
 Words you've used are saved in `~/.local/share/vboard-rs/learned.txt`.
@@ -74,7 +75,7 @@ Your settings (`~/.config/vboard-rs`) and learned words (`~/.local/share/vboard-
 |---|---|
 | `src/app.rs` | Wayland setup, input-method handling, pointer input, key logic, drawing |
 | `src/keymap.rs` | Live XKB keymap: labels, character → keystrokes, dead-key composition |
-| `src/layout.rs` | Key grid (function row + ANSI, plus the ISO key when needed; 15 units wide) |
+| `src/layout.rs` | Key grid (optional function row + ANSI-based rows, plus the ISO and AltGr keys when needed; 15 units wide) |
 | `src/predict.rs` | Frequency-ranked suggestions and learning |
 | `src/render.rs` | Rounded rectangles, icons, glyph cache |
 | `src/modifiers.rs` | One-shot and double-tap-locked modifiers |

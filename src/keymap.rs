@@ -496,6 +496,14 @@ mod tests {
     }
 
     #[test]
+    fn right_alt_is_altgr_only_where_the_layout_says() {
+        for (layout, want) in [("us", false), ("de", true), ("fr", true), ("gb", true)] {
+            let altgr = keymap_for(layout, "").level3_code() == Some(crate::layout::MOD_ALT_R);
+            assert_eq!(altgr, want, "{layout}");
+        }
+    }
+
+    #[test]
     fn iso_key_only_where_needed() {
         for (layout, want) in [("us", false), ("de", true), ("fr", true), ("gb", true), ("ru", true), ("ch", true)] {
             assert_eq!(keymap_for(layout, "").needs_iso_key(), want, "{layout}");

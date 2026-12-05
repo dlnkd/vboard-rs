@@ -455,7 +455,7 @@ pub fn run(mode: Mode) -> bool {
         im_serial: None,
         im_sensitive: false,
         uinput: if keyboard { Uinput::new() } else { Uinput::disabled() },
-        rows: layout::rows(false),
+        rows: layout::rows(false, false),
         mods: ModState::default(),
         double_click: crate::config::double_click_interval(),
         caps: false,
@@ -582,11 +582,12 @@ impl App {
     }
 
     /// Rebuilds the rows for the active layout: with the ISO key left of Z
-    /// when that layout needs it.
+    /// and right Alt only when that layout needs them.
     fn refresh_rows(&mut self) {
         let iso = self.keymap.as_mut().is_some_and(|km| km.needs_iso_key());
-        let rows = layout::rows(iso);
-        if rows[4].len() != self.rows[4].len() {
+        let altgr = self.keymap.as_ref().is_some_and(|km| km.level3_code() == Some(layout::MOD_ALT_R));
+        let rows = layout::rows(iso, altgr);
+        if rows.iter().zip(&self.rows).any(|(a, b)| a.len() != b.len()) {
             self.rows = rows;
             self.hover = None;
             self.pressed = None;
@@ -784,6 +785,8 @@ impl App {
     fn perform_key(&mut self, row: usize, index: usize, shifted_click: bool) {
         let key = self.rows[row][index];
         match key.kind {
+            // Gaps get no hit target, so they never reach here.
+            Kind::Gap => {}
             Kind::Modifier(_) => {
                 self.mods.tap(key.code, Instant::now(), self.double_click);
             }
@@ -890,6 +893,10 @@ impl App {
             let height = row_h * layout::ROW_WEIGHTS[r];
             let mut x = pad;
             for (i, key) in row.iter().enumerate() {
+                if key.kind == Kind::Gap {
+                    x += unit * key.width;
+                    continue;
+                }
                 hits.push((x + gap / 2.0, y + gap / 2.0, unit * key.width - gap, height - gap, Target::Key(r, i)));
                 x += unit * key.width;
             }
@@ -1089,6 +1096,7 @@ impl App {
                 Target::Key(r, i) => {
                     let key = self.rows[r][i];
                     match key.kind {
+                        Kind::Gap => continue,
                         Kind::Char => {
                             let label = self
                                 .keymap

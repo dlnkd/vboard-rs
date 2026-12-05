@@ -49,7 +49,7 @@ impl Default for Config {
             height: 343,
             opacity: 0.88,
             suggestions: true,
-            function_row: true,
+            function_row: false,
             theme: ThemeChoice::Dark,
             // Shown on first run; after that, it starts as it was left.
             start_visible: true,
