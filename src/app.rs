@@ -160,6 +160,8 @@ pub struct App {
     relative_pointer: Option<ZwpRelativePointerV1>,
     /// When relative motion last arrived: a recent one means the pointer is a mouse.
     last_relative: Option<Instant>,
+    /// The output the panel is on (from wl_surface.enter); its size bounds the panel.
+    panel_output: Option<wl_output::WlOutput>,
     /// A margin change is in flight; positions until KWin confirms it may be stale.
     move_sync_pending: bool,
     keyboard: Option<wl_keyboard::WlKeyboard>,
@@ -380,6 +382,7 @@ pub fn run(mode: Mode) -> bool {
         relative_state: RelativePointerState::bind(&globals, &qh),
         relative_pointer: None,
         last_relative: None,
+        panel_output: None,
         move_sync_pending: false,
         keyboard: None,
         pointer_pos: (0.0, 0.0),
@@ -557,6 +560,7 @@ impl App {
         self.pressed = None;
         self.hover = None;
         self.layer = None;
+        self.panel_output = None;
         self.pool = None;
         self.configured = false;
         self.frame_pending = false;
@@ -847,8 +851,34 @@ impl App {
         self.dirty = true;
     }
 
+    /// Logical size of the output the panel is on. Before the compositor has
+    /// placed it, only a lone output is a safe guess: with several, the panel
+    /// may land on any of them.
     fn output_size(&self) -> Option<(i32, i32)> {
-        self.output_state.outputs().find_map(|o| self.output_state.info(&o)?.logical_size)
+        let output = match &self.panel_output {
+            Some(o) => o.clone(),
+            None => {
+                let mut all = self.output_state.outputs();
+                let first = all.next()?;
+                if all.next().is_some() {
+                    return None;
+                }
+                first
+            }
+        };
+        self.output_state.info(&output)?.logical_size
+    }
+
+    /// The compositor closes the panel when its output goes away. Unless the
+    /// user hid it, bring it back on whichever output is left.
+    fn schedule_reshow(&mut self) {
+        let timer = Timer::from_duration(Duration::from_millis(300));
+        let _ = self.loop_handle.insert_source(timer, |_, _, app: &mut App| {
+            if app.layer.is_none() && app.config.start_visible && app.output_state.outputs().next().is_some() {
+                app.show();
+            }
+            TimeoutAction::Drop
+        });
     }
 
     // ------------------------------------------------------------ drawing
@@ -1206,8 +1236,17 @@ impl CompositorHandler for App {
     fn frame(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: u32) {
         self.frame_pending = false;
     }
-    fn surface_enter(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: &wl_output::WlOutput) {}
-    fn surface_leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: &wl_output::WlOutput) {}
+    fn surface_enter(&mut self, _: &Connection, _: &QueueHandle<Self>, surface: &wl_surface::WlSurface, output: &wl_output::WlOutput) {
+        if self.layer.as_ref().is_some_and(|l| l.wl_surface() == surface) {
+            self.panel_output = Some(output.clone());
+            self.fit_to_output();
+        }
+    }
+    fn surface_leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, output: &wl_output::WlOutput) {
+        if self.panel_output.as_ref() == Some(output) {
+            self.panel_output = None;
+        }
+    }
 }
 
 impl OutputHandler for App {
@@ -1220,15 +1259,26 @@ impl OutputHandler for App {
     fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {
         self.fit_to_output();
     }
-    fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
+    fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, output: wl_output::WlOutput) {
+        if self.panel_output.as_ref() == Some(&output) {
+            self.panel_output = None;
+        }
+    }
 }
 
 impl LayerShellHandler for App {
     fn closed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &LayerSurface) {
         self.layer = None;
+        self.panel_output = None;
+        self.drag = None;
+        self.pressed = None;
+        self.hover = None;
+        self.stop_repeat();
         self.pool = None;
         self.configured = false;
+        self.frame_pending = false;
         self.update_tray();
+        self.schedule_reshow();
     }
 
     fn configure(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &LayerSurface, configure: LayerSurfaceConfigure, _: u32) {
