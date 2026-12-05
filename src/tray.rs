@@ -67,7 +67,6 @@ impl ksni::Tray for Tray {
                         .into_iter()
                         .map(|label| RadioItem { label: label.into(), ..Default::default() })
                         .collect(),
-                    ..Default::default()
                 }
                 .into()],
                 ..Default::default()

@@ -740,7 +740,9 @@ impl App {
                 let pending = self.keymap.as_ref().is_some_and(|km| km.compose_pending());
                 if key.code == layout::KEY_BACKSPACE && !self.command_active() {
                     if pending {
-                        self.keymap.as_mut().map(|km| km.reset_compose());
+                        if let Some(km) = self.keymap.as_mut() {
+                            km.reset_compose();
+                        }
                     } else {
                         self.word.pop();
                         self.update_suggestions();
@@ -1229,11 +1231,11 @@ impl App {
                 (w, layout::proportional_height(w, fr))
             };
             let (w, h) = (w.round() as u32, h.round() as u32);
-            if (w, h) != (self.width, self.height) {
-                if let Some(layer) = &self.layer {
-                    layer.set_size(w, h);
-                    layer.commit();
-                }
+            if (w, h) != (self.width, self.height)
+                && let Some(layer) = &self.layer
+            {
+                layer.set_size(w, h);
+                layer.commit();
             }
             return;
         }
@@ -1374,19 +1376,19 @@ impl SeatHandler for App {
             // Only used to receive the system keymap; this surface never takes focus.
             self.keyboard = self.seat_state.get_keyboard(qh, &seat, None).ok();
         }
-        if capability == Capability::Pointer && self.pointer.is_none() {
-            if let Ok(pointer) = self.seat_state.get_pointer(qh, &seat) {
-                self.cursor_device = self.cursor_shapes.as_ref().map(|m| m.get_shape_device(&pointer, qh));
-                self.relative_pointer = self.relative_state.get_relative_pointer(&pointer, qh).ok();
-                self.pointer = Some(pointer);
-            }
+        if capability == Capability::Pointer && self.pointer.is_none()
+            && let Ok(pointer) = self.seat_state.get_pointer(qh, &seat)
+        {
+            self.cursor_device = self.cursor_shapes.as_ref().map(|m| m.get_shape_device(&pointer, qh));
+            self.relative_pointer = self.relative_state.get_relative_pointer(&pointer, qh).ok();
+            self.pointer = Some(pointer);
         }
     }
     fn remove_capability(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat, capability: Capability) {
-        if capability == Capability::Keyboard {
-            if let Some(kb) = self.keyboard.take() {
-                kb.release();
-            }
+        if capability == Capability::Keyboard
+            && let Some(kb) = self.keyboard.take()
+        {
+            kb.release();
         }
         if capability == Capability::Pointer {
             if let Some(pointer) = self.pointer.take() {

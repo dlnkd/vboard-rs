@@ -44,6 +44,7 @@ impl Renderer {
         self.font.as_ref().is_some_and(|f| f.lookup_glyph_index(ch) != 0)
     }
 
+    #[allow(clippy::too_many_arguments)] // drawing primitives: a rect is four numbers
     pub fn fill_round_rect(&self, pixmap: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, r: f32, color: Rgba) {
         let Some(path) = round_rect(x, y, w, h, r) else { return };
         let mut paint = Paint::default();
@@ -52,6 +53,7 @@ impl Renderer {
         pixmap.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
     }
 
+    #[allow(clippy::too_many_arguments)] // drawing primitives: a rect is four numbers
     pub fn stroke_round_rect(&self, pixmap: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, r: f32, width: f32, color: Rgba) {
         let Some(path) = round_rect(x, y, w, h, r) else { return };
         let mut paint = Paint::default();
@@ -92,6 +94,7 @@ impl Renderer {
     }
 
     /// Draw `text` centred in the given box, shrinking it to fit if needed.
+    #[allow(clippy::too_many_arguments)] // drawing primitives: a rect is four numbers
     pub fn text_centered(&mut self, pixmap: &mut Pixmap, text: &str, cx: f32, cy: f32, max_w: f32, px: f32, color: Rgba) {
         if self.font.is_none() {
             return;
@@ -176,7 +179,7 @@ fn blend_coverage(pixmap: &mut Pixmap, x0: i32, y0: i32, w: usize, h: usize, cov
 
 /// Copy a premultiplied RGBA pixmap into a Wayland ARGB8888 (little-endian BGRA) buffer.
 pub fn copy_to_argb(pixmap: &Pixmap, out: &mut [u8]) {
-    for (src, dst) in pixmap.data().chunks_exact(4).zip(out.chunks_exact_mut(4)) {
+    for (src, dst) in pixmap.data().as_chunks::<4>().0.iter().zip(out.as_chunks_mut::<4>().0.iter_mut()) {
         dst[0] = src[2];
         dst[1] = src[1];
         dst[2] = src[0];

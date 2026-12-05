@@ -170,21 +170,21 @@ impl SystemKeymap {
         if sym.raw() == 0 {
             return Typed::Nothing;
         }
-        if let Some(compose) = self.compose.as_mut() {
-            if compose.feed(sym) == compose::FeedResult::Accepted {
-                match compose.status() {
-                    compose::Status::Composing => return Typed::Pending,
-                    compose::Status::Composed => {
-                        let text = compose.utf8().unwrap_or_default();
-                        compose.reset();
-                        return if text.is_empty() { Typed::Nothing } else { Typed::Text(text) };
-                    }
-                    compose::Status::Cancelled => {
-                        compose.reset();
-                        return Typed::Nothing;
-                    }
-                    compose::Status::Nothing => {}
+        if let Some(compose) = self.compose.as_mut()
+            && compose.feed(sym) == compose::FeedResult::Accepted
+        {
+            match compose.status() {
+                compose::Status::Composing => return Typed::Pending,
+                compose::Status::Composed => {
+                    let text = compose.utf8().unwrap_or_default();
+                    compose.reset();
+                    return if text.is_empty() { Typed::Nothing } else { Typed::Text(text) };
                 }
+                compose::Status::Cancelled => {
+                    compose.reset();
+                    return Typed::Nothing;
+                }
+                compose::Status::Nothing => {}
             }
         }
         match char::from_u32(xkb::keysym_to_utf32(sym)) {
@@ -335,10 +335,12 @@ fn sym_label(sym: Keysym) -> Option<String> {
     if sym.raw() == 0 {
         return None;
     }
-    if let Some(ch) = char::from_u32(xkb::keysym_to_utf32(sym)) {
-        if ch != '\0' && !ch.is_control() && !ch.is_whitespace() {
-            return Some(ch.to_string());
-        }
+    if let Some(ch) = char::from_u32(xkb::keysym_to_utf32(sym))
+        && ch != '\0'
+        && !ch.is_control()
+        && !ch.is_whitespace()
+    {
+        return Some(ch.to_string());
     }
     let name = xkb::keysym_get_name(sym);
     DEAD_LABELS.iter().find(|(n, _)| *n == name).map(|(_, label)| label.to_string())
@@ -347,7 +349,7 @@ fn sym_label(sym: Keysym) -> Option<String> {
 fn compose_table(ctx: &xkb::Context) -> Option<compose::Table> {
     let locale = ["LC_ALL", "LC_CTYPE", "LANG"]
         .iter()
-        .filter_map(|var| std::env::var_os(var))
+        .filter_map(std::env::var_os)
         .find(|value| !value.is_empty())
         .unwrap_or_else(|| OsString::from("C"));
     compose::Table::new_from_locale(ctx, &locale, compose::COMPILE_NO_FLAGS)

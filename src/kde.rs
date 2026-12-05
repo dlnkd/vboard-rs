@@ -20,10 +20,10 @@ fn run(tx: &Sender<Msg>) -> zbus::Result<()> {
     let group: u32 = proxy.call("getLayout", &())?;
     let _ = tx.send(Msg::Group(group));
     for signal in proxy.receive_signal("layoutChanged")? {
-        if let Ok(group) = signal.body().deserialize::<u32>() {
-            if tx.send(Msg::Group(group)).is_err() {
-                break;
-            }
+        if let Ok(group) = signal.body().deserialize::<u32>()
+            && tx.send(Msg::Group(group)).is_err()
+        {
+            break;
         }
     }
     Ok(())
@@ -59,12 +59,12 @@ fn run_color_scheme(tx: &Sender<Msg>) -> zbus::Result<()> {
         let Ok((namespace, key, value)) = signal.body().deserialize::<(String, String, zbus::zvariant::OwnedValue)>() else {
             continue;
         };
-        if namespace == "org.freedesktop.appearance" && key == "color-scheme" {
-            if let Some(dark) = is_dark(value) {
-                if tx.send(Msg::SystemDark(dark)).is_err() {
-                    break;
-                }
-            }
+        if namespace == "org.freedesktop.appearance"
+            && key == "color-scheme"
+            && let Some(dark) = is_dark(value)
+            && tx.send(Msg::SystemDark(dark)).is_err()
+        {
+            break;
         }
     }
     Ok(())
