@@ -12,7 +12,7 @@ It was inspired by [vboard](https://github.com/archisman-panigrahi/vboard) but i
   - Shortcuts (Ctrl/Alt/Super + key), Enter, Backspace, Tab, Esc and the arrow keys go through **uinput**. So does everything in apps without text-input support, such as games and XWayland apps.
 - **Follows your system layout.** Key labels come from the live XKB keymap, and switching layouts in KDE updates them. Dead keys and AltGr work. Layouts that need the ISO key left of Z (`< >` on German and French) get it, and layouts that use right Alt as AltGr get an AltGr key.
 - **Laid out for one pointer.** No right Shift, Ctrl or Super (one pointer never needs a second copy), so the space bar is wide and ↑ sits right above ↓.
-- **Word suggestions** ranked by frequency, which learn from what you type. Only dictionary words are remembered, and nothing is learned in password fields.
+- **Word suggestions** ranked by frequency, which learn from what you type. A word is suggested only if clicking it saves at least two clicks over typing the rest of it, and a word stays in the same slot while you keep typing. Only dictionary words are remembered, and nothing is learned in password fields.
 - A tray icon (show/hide, settings, About), plus `--toggle`, `--show`, `--hide` and `--quit` for keyboard shortcuts.
 
 ## Using it

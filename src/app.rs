@@ -204,7 +204,8 @@ pub struct App {
     typing: Typing,
 
     predictor: Predictor,
-    suggestions: Vec<String>,
+    /// One entry per strip slot; words keep their slot while you type.
+    suggestions: Vec<Option<String>>,
 
     config: Config,
     tray: Option<ksni::blocking::Handle<tray::Tray>>,
@@ -452,7 +453,7 @@ pub fn run(mode: Mode) -> bool {
         rows: layout::rows(false, false),
         typing: Typing::new(crate::config::double_click_interval()),
         predictor,
-        suggestions: Vec::new(),
+        suggestions: vec![None; SUGGESTION_SLOTS],
         config,
         tray,
         renderer: Renderer::new(),
@@ -752,15 +753,15 @@ impl App {
     fn update_suggestions(&mut self) {
         let word = self.typing.word();
         self.suggestions = if self.config.suggestions && !self.typing.sensitive && !word.is_empty() {
-            self.predictor.suggest(word, SUGGESTION_SLOTS)
+            self.predictor.arrange(word, &self.suggestions)
         } else {
-            Vec::new()
+            vec![None; SUGGESTION_SLOTS]
         };
         self.dirty = true;
     }
 
     fn accept_suggestion(&mut self, index: usize) {
-        let Some(suggestion) = self.suggestions.get(index).cloned() else { return };
+        let Some(Some(suggestion)) = self.suggestions.get(index).cloned() else { return };
         let out = self.typing.accept(&suggestion);
         self.send(out);
     }
@@ -1070,7 +1071,7 @@ impl App {
                 }
                 Target::Suggestion(i) => {
                     small = true;
-                    (p.suggestion, self.suggestions.get(i).cloned().unwrap_or_default())
+                    (p.suggestion, self.suggestions.get(i).cloned().flatten().unwrap_or_default())
                 }
                 Target::Esc => {
                     small = true;
