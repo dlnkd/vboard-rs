@@ -55,6 +55,15 @@ To switch back to a different on-screen keyboard, choose it in System Settings â
 
 Run `vboard-rs` by hand (without KWin) and it still works, but through uinput only.
 
+### Uninstalling
+
+```sh
+./install/install.sh --uninstall                # stop it, remove it, give KWin's input method back
+sudo ./install/install.sh --system --uninstall  # remove the uinput rule
+```
+
+Your settings (`~/.config/vboard-rs`) and learned words (`~/.local/share/vboard-rs/learned.txt`) are kept; delete those two paths to remove everything.
+
 ## Layout of the code
 
 | File | What it does |
