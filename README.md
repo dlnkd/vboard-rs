@@ -50,6 +50,7 @@ A [release](../../releases) tarball (x86_64) includes a prebuilt binary: unpack 
 
 `install.sh` points KWin's `[Wayland] InputMethod` (in `~/.config/kwinrc`) at `vboard-rs.desktop` and enables the virtual keyboard.
 From then on, KWin starts vboard-rs at login and restarts it if it exits unexpectedly.
+After `vboard-rs --quit` it stays stopped: to start it again, log out and back in, or pick it again in System Settings → Keyboard → Virtual Keyboard.
 To switch back to a different on-screen keyboard, choose it in System Settings → Keyboard → Virtual Keyboard.
 
 Run `vboard-rs` by hand (without KWin) and it still works, but through uinput only.

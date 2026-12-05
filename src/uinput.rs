@@ -28,6 +28,10 @@ impl Uinput {
         }
     }
 
+    pub fn available(&self) -> bool {
+        self.device.is_some()
+    }
+
     /// No device (used when only rendering).
     pub fn disabled() -> Self {
         Uinput { device: None }

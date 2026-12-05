@@ -69,3 +69,23 @@ fn run_color_scheme(tx: &Sender<Msg>) -> zbus::Result<()> {
     }
     Ok(())
 }
+
+/// Show a desktop notification (org.freedesktop.Notifications), off the main thread.
+pub fn notify(summary: &'static str, body: &'static str) {
+    std::thread::spawn(move || {
+        let result = (|| -> zbus::Result<u32> {
+            let conn = zbus::blocking::Connection::session()?;
+            let proxy = zbus::blocking::Proxy::new(
+                &conn,
+                "org.freedesktop.Notifications",
+                "/org/freedesktop/Notifications",
+                "org.freedesktop.Notifications",
+            )?;
+            let hints: std::collections::HashMap<&str, zbus::zvariant::Value> = std::collections::HashMap::new();
+            proxy.call("Notify", &("vboard-rs", 0u32, "input-keyboard-virtual", summary, body, Vec::<&str>::new(), hints, -1i32))
+        })();
+        if let Err(err) = result {
+            eprintln!("vboard: could not show a notification ({err})");
+        }
+    });
+}

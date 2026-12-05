@@ -51,7 +51,8 @@ impl Default for Config {
             suggestions: true,
             function_row: true,
             theme: ThemeChoice::Dark,
-            start_visible: false,
+            // Shown on first run; after that, it starts as it was left.
+            start_visible: true,
         }
     }
 }
@@ -90,6 +91,14 @@ pub fn data_dir() -> PathBuf {
         .join("vboard-rs")
 }
 
+/// Write via a temporary file and rename, so a crash or kill mid-write never
+/// leaves a truncated file behind.
+pub fn write_atomic(path: &std::path::Path, text: &str) -> std::io::Result<()> {
+    let tmp = path.with_extension("tmp");
+    fs::write(&tmp, text)?;
+    fs::rename(&tmp, path)
+}
+
 impl Config {
     fn path() -> PathBuf {
         config_dir().join("config")
@@ -125,7 +134,7 @@ impl Config {
             "x = {}\ny = {}\nwidth = {}\nheight = {}\nopacity = {}\nsuggestions = {}\nfunction_row = {}\ntheme = {}\nstart_visible = {}\n",
             self.x, self.y, self.width, self.height, self.opacity, self.suggestions, self.function_row, self.theme.name(), self.start_visible
         );
-        if let Err(err) = fs::write(Self::path(), text) {
+        if let Err(err) = write_atomic(&Self::path(), &text) {
             eprintln!("vboard: could not save config: {err}");
         }
     }

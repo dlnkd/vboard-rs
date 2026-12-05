@@ -62,6 +62,8 @@ const REPEAT_INTERVAL: Duration = Duration::from_millis(100);
 const SUGGESTION_SLOTS: usize = 5;
 const MIN_W: u32 = 420;
 const MIN_H: u32 = 170;
+/// Upper bound for a saved size, before any output is known to fit it to.
+const MAX_SIDE: u32 = 8192;
 // zwp_text_input_v1 content purpose / hints
 const PURPOSE_PASSWORD: u32 = 8;
 const HINT_SENSITIVE: u32 = 0x40 | 0x80;
@@ -162,6 +164,7 @@ pub struct App {
     last_relative: Option<Instant>,
     /// The output the panel is on (from wl_surface.enter); its size bounds the panel.
     panel_output: Option<wl_output::WlOutput>,
+    learned_save_pending: bool,
     /// A margin change is in flight; positions until KWin confirms it may be stale.
     move_sync_pending: bool,
     keyboard: Option<wl_keyboard::WlKeyboard>,
@@ -300,10 +303,16 @@ pub fn render_png(path: &str, theme: ThemeChoice, word: &str) -> bool {
     run(Mode::Render { path: path.to_string(), theme, word: word.to_string() })
 }
 
-/// Returns false if a render failed.
+/// Returns false if the keyboard couldn't start or a render failed.
 pub fn run(mode: Mode) -> bool {
     let keyboard = matches!(mode, Mode::Keyboard { .. });
-    let conn = Connection::connect_to_env().expect("vboard: cannot connect to Wayland");
+    let conn = match Connection::connect_to_env() {
+        Ok(conn) => conn,
+        Err(err) => {
+            eprintln!("vboard-rs: cannot connect to a Wayland compositor ({err}). It runs in a KDE Plasma Wayland session.");
+            return false;
+        }
+    };
     let (globals, event_queue) = registry_queue_init::<App>(&conn).expect("registry");
     let qh = event_queue.handle();
     let mut event_loop: EventLoop<App> = EventLoop::try_new().expect("event loop");
@@ -311,7 +320,10 @@ pub fn run(mode: Mode) -> bool {
     WaylandSource::new(conn.clone(), event_queue).insert(loop_handle.clone()).expect("wayland source");
 
     let compositor = CompositorState::bind(&globals, &qh).expect("wl_compositor");
-    let layer_shell = LayerShell::bind(&globals, &qh).expect("vboard needs zwlr_layer_shell_v1");
+    let Ok(layer_shell) = LayerShell::bind(&globals, &qh) else {
+        eprintln!("vboard-rs: this compositor lacks layer-shell (zwlr_layer_shell_v1); KWin 6 has it.");
+        return false;
+    };
     let shm = Shm::bind(&globals, &qh).expect("wl_shm");
     let cursor_shapes = CursorShapeManager::bind(&globals, &qh).ok();
     if keyboard {
@@ -371,18 +383,21 @@ pub fn run(mode: Mode) -> bool {
         layer: None,
         pool: None,
         configured: false,
-        width: config.width,
-        height: config.height,
+        // A hand-edited or damaged config can hold any size; a zero-sized
+        // layer surface is never shown, and a huge one can't be allocated.
+        width: config.width.clamp(MIN_W, MAX_SIDE),
+        height: config.height.clamp(MIN_H, MAX_SIDE),
         scale: 1,
         frame_pending: false,
         dirty: false,
-        margin: (config.x, config.y),
+        margin: (config.x.max(0), config.y.max(0)),
         pointer: None,
         pointer_serial: 0,
         relative_state: RelativePointerState::bind(&globals, &qh),
         relative_pointer: None,
         last_relative: None,
         panel_output: None,
+        learned_save_pending: false,
         move_sync_pending: false,
         keyboard: None,
         pointer_pos: (0.0, 0.0),
@@ -420,6 +435,15 @@ pub fn run(mode: Mode) -> bool {
     };
     if force_visible || app.config.start_visible {
         app.show();
+    }
+    if !app.uinput.available() {
+        // Usually the udev rule (install.sh --system) is missing. Text still
+        // works through the input method, but Enter, Backspace and the rest
+        // silently wouldn't, and the log is somewhere nobody looks.
+        kde::notify(
+            "vboard-rs can't use /dev/uinput",
+            "Enter, Backspace, arrows, Tab, Esc and shortcuts won't work. Run: sudo ./install/install.sh --system, then log out and back in.",
+        );
     }
 
     while !app.exit {
@@ -647,9 +671,26 @@ impl App {
     fn end_word(&mut self, learn: bool) {
         if learn && !self.im_sensitive && self.word.chars().count() > 1 {
             self.predictor.learn(&self.word);
+            self.schedule_learned_save();
         }
         self.word.clear();
         self.update_suggestions();
+    }
+
+    /// Save learned words a few seconds after a change. They used to be saved
+    /// only on hide and on a clean exit, so words learned before the process
+    /// was terminated (as KWin does at logout) were lost.
+    fn schedule_learned_save(&mut self) {
+        if self.learned_save_pending {
+            return;
+        }
+        self.learned_save_pending = true;
+        let timer = Timer::from_duration(Duration::from_secs(3));
+        let _ = self.loop_handle.insert_source(timer, |_, _, app: &mut App| {
+            app.learned_save_pending = false;
+            app.predictor.save();
+            TimeoutAction::Drop
+        });
     }
 
     fn update_suggestions(&mut self) {
@@ -819,7 +860,12 @@ impl App {
     /// a smaller monitor, the saved position (or size) may no longer fit, and a
     /// panel whose move handle is off-screen can't be dragged back.
     fn fit_to_output(&mut self) {
-        let Some((ow, oh)) = self.output_size() else { return };
+        if let Some((ow, oh)) = self.output_size() {
+            self.fit_to(ow, oh);
+        }
+    }
+
+    fn fit_to(&mut self, ow: i32, oh: i32) {
         if self.drag.is_some() || ow <= 0 || oh <= 0 {
             return;
         }
@@ -871,6 +917,27 @@ impl App {
 
     /// The compositor closes the panel when its output goes away. Unless the
     /// user hid it, bring it back on whichever output is left.
+    /// With several outputs the panel is fitted once the compositor says which
+    /// one it is on (wl_surface.enter). A panel placed entirely off-screen
+    /// never gets that, so if it hasn't arrived shortly after mapping, fit to
+    /// the smallest output: a position valid there is valid on all of them.
+    fn schedule_offscreen_check(&mut self) {
+        let timer = Timer::from_duration(Duration::from_millis(500));
+        let _ = self.loop_handle.insert_source(timer, |_, _, app: &mut App| {
+            if app.layer.is_some() && app.panel_output.is_none() {
+                let smallest = app
+                    .output_state
+                    .outputs()
+                    .filter_map(|o| app.output_state.info(&o)?.logical_size)
+                    .min_by_key(|&(w, h)| w as i64 * h as i64);
+                if let Some((w, h)) = smallest {
+                    app.fit_to(w, h);
+                }
+            }
+            TimeoutAction::Drop
+        });
+    }
+
     fn schedule_reshow(&mut self) {
         let timer = Timer::from_duration(Duration::from_millis(300));
         let _ = self.loop_handle.insert_source(timer, |_, _, app: &mut App| {
@@ -1287,6 +1354,9 @@ impl LayerShellHandler for App {
         }
         if configure.new_size.1 > 0 {
             self.height = configure.new_size.1;
+        }
+        if !self.configured {
+            self.schedule_offscreen_check();
         }
         self.configured = true;
         self.frame_pending = false;

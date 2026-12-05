@@ -103,7 +103,7 @@ impl Predictor {
         let mut rows: Vec<_> = self.learned.iter().collect();
         rows.sort();
         let text: String = rows.iter().map(|(w, c)| format!("{w} {c}\n")).collect();
-        if fs::write(&self.learned_path, text).is_ok() {
+        if crate::config::write_atomic(&self.learned_path, &text).is_ok() {
             self.dirty = false;
         }
     }

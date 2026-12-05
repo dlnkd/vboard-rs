@@ -62,8 +62,8 @@ fn main() {
         // instance, and follow the saved visibility rather than --show.
         let _ = ipc::send("quit");
         std::thread::sleep(std::time::Duration::from_millis(200));
-        app::run(app::Mode::Keyboard { force_visible: false });
-        return;
+        let ok = app::run(app::Mode::Keyboard { force_visible: false });
+        std::process::exit(if ok { 0 } else { 1 });
     }
 
     if let Some(command) = command {
@@ -79,5 +79,7 @@ fn main() {
         return;
     }
 
-    app::run(app::Mode::Keyboard { force_visible: command == Some("show") });
+    if !app::run(app::Mode::Keyboard { force_visible: command == Some("show") }) {
+        std::process::exit(1);
+    }
 }
