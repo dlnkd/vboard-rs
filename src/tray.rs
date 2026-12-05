@@ -74,6 +74,13 @@ impl ksni::Tray for Tray {
             .into(),
             MenuItem::Separator,
             StandardItem {
+                label: "About".into(),
+                icon_name: "help-about".into(),
+                activate: Box::new(|tray: &mut Self| show_about(&tray.tx, tray.visible)),
+                ..Default::default()
+            }
+            .into(),
+            StandardItem {
                 label: "Quit".into(),
                 icon_name: "application-exit".into(),
                 activate: Box::new(|tray: &mut Self| {
@@ -93,5 +100,53 @@ pub fn spawn(tx: Sender<Msg>, visible: bool, suggestions: bool, function_row: bo
             eprintln!("vboard: no tray icon ({err})");
             None
         }
+    }
+}
+
+const ABOUT_HTML: &str = concat!(
+    "<h3>vboard-rs ",
+    env!("CARGO_PKG_VERSION"),
+    "</h3><p>",
+    env!("CARGO_PKG_DESCRIPTION"),
+    ".</p><p>Copyright © 2026 dlnkd. MIT License.</p>",
+    "<p><small>Word list: FrequencyWords by Hermit Dave, CC BY-SA 4.0.<br>",
+    "Inspired by vboard by mdev588 and Archisman Panigrahi.</small></p>",
+);
+
+const ABOUT_TEXT: &str = concat!(
+    env!("CARGO_PKG_DESCRIPTION"),
+    ".\n",
+    env!("CARGO_PKG_REPOSITORY"),
+    "\nCopyright © 2026 dlnkd. MIT License.",
+);
+
+/// KDE's kdialog draws the About box, so vboard-rs needs no window code of
+/// its own; it ships with Plasma. Without it, fall back to a notification.
+/// Its message box doesn't open links, so the website gets its own button.
+/// The keyboard sits on the overlay layer, above every window, so it steps
+/// aside while the dialog is open.
+fn show_about(tx: &Sender<Msg>, keyboard_visible: bool) {
+    let child = std::process::Command::new("kdialog")
+        .args(["--title", "About vboard-rs", "--icon", "input-keyboard-virtual"])
+        .args(["--yes-label", "Website", "--no-label", "Close", "--yesno", ABOUT_HTML])
+        .spawn();
+    match child {
+        Ok(mut child) => {
+            if keyboard_visible {
+                let _ = tx.send(Msg::Hide);
+            }
+            let tx = tx.clone();
+            std::thread::spawn(move || {
+                let website = child.wait().is_ok_and(|status| status.success());
+                if keyboard_visible {
+                    let _ = tx.send(Msg::Show);
+                }
+                // xdg-open can stay until the browser it started exits.
+                if website {
+                    let _ = std::process::Command::new("xdg-open").arg(env!("CARGO_PKG_REPOSITORY")).status();
+                }
+            });
+        }
+        Err(_) => crate::kde::notify(concat!("vboard-rs ", env!("CARGO_PKG_VERSION")), ABOUT_TEXT),
     }
 }

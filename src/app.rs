@@ -571,7 +571,11 @@ impl App {
         self.layer = Some(layer);
         self.configured = false;
         self.frame_pending = false;
+        // Saved now: at logout KWin terminates the process, so a later save
+        // never comes, and a hide followed by a show would leave the saved
+        // config saying hidden.
         self.config.start_visible = true;
+        self.config.save();
         self.update_tray();
     }
 
