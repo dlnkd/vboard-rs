@@ -62,6 +62,7 @@ use crate::{ipc, kde, tray, Msg};
 
 const BTN_LEFT: u32 = 0x110;
 const BTN_RIGHT: u32 = 0x111;
+const BTN_MIDDLE: u32 = 0x112;
 const REPEAT_DELAY: Duration = Duration::from_millis(400);
 const REPEAT_INTERVAL: Duration = Duration::from_millis(100);
 const MIN_W: u32 = 420;
@@ -708,7 +709,8 @@ impl App {
     fn set_cursor(&self, target: Option<Target>) {
         if let Some(device) = &self.cursor_device {
             let shape = match target {
-                Some(Target::Move) => Shape::Move,
+                // Empty space moves the keyboard, like the grip.
+                Some(Target::Move) | None => Shape::Move,
                 Some(Target::Resize) => Shape::NwseResize,
                 _ => Shape::Default,
             };
@@ -1016,7 +1018,18 @@ impl App {
     // ------------------------------------------------------------ pointer
 
     fn on_press(&mut self, button: u32) {
-        let Some(target) = self.hit(self.pointer_pos) else { return };
+        // A middle-drag anywhere, or a left-drag on empty space (the border
+        // and the gaps between keys), moves the keyboard like the grip does.
+        if button == BTN_MIDDLE {
+            self.start_move();
+            return;
+        }
+        let Some(target) = self.hit(self.pointer_pos) else {
+            if button == BTN_LEFT {
+                self.start_move();
+            }
+            return;
+        };
         self.pressed = Some(target);
         self.dirty = true;
         match target {
@@ -1036,13 +1049,7 @@ impl App {
                 let out = self.typing.key(layout::ESC, false, Instant::now(), self.keymap.as_mut());
                 self.send(out);
             }
-            Target::Move if button == BTN_LEFT => {
-                self.drag = Some(if self.pointer_is_mouse() {
-                    Drag::Move { offset: (0.0, 0.0), start_margin: (self.config.x, self.config.y) }
-                } else {
-                    Drag::MoveAbsolute { grab: self.pointer_pos }
-                });
-            }
+            Target::Move if button == BTN_LEFT => self.start_move(),
             Target::Resize => {
                 // Free resize with a right-drag. On-screen modifiers are for typing
                 // and don't change what the grip does.
@@ -1058,6 +1065,15 @@ impl App {
             }
             _ => {}
         }
+    }
+
+    fn start_move(&mut self) {
+        self.stop_repeat();
+        self.drag = Some(if self.pointer_is_mouse() {
+            Drag::Move { offset: (0.0, 0.0), start_margin: (self.config.x, self.config.y) }
+        } else {
+            Drag::MoveAbsolute { grab: self.pointer_pos }
+        });
     }
 
     fn on_release(&mut self) {

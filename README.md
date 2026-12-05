@@ -24,7 +24,7 @@ It was inspired by [vboard](https://github.com/archisman-panigrahi/vboard) but i
 | Modifiers | Tap Shift/Ctrl/Alt/Super once: applies to the next key only (tap again to cancel) |
 | Lock a modifier | Double-tap it (within KDE's double-click interval): stays on, shown with a bright ring, until tapped again |
 | Accept a suggestion | Click it; the word is completed and a space added |
-| Move | Drag the dotted grip (top right) |
+| Move | Drag the dotted grip (top right) or any empty space (the border and the gaps between keys), or middle-drag anywhere |
 | Resize | Drag the arrow grip in the bottom-right corner; the top-left corner stays put. Keeps keyboard proportions (square keys); for free resizing, right-drag the grip |
 | Hide | `×` (top-right corner), the tray icon, or `vboard-rs --toggle` |
 | Use another monitor | It opens on the monitor the pointer is on and can't be dragged across. Hide it, move the pointer to the other monitor, and show it again |
