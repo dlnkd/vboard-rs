@@ -1175,8 +1175,8 @@ impl App {
             }
             Target::Suggestion(i) if button == BTN_LEFT => self.accept_suggestion(i),
             Target::Esc if button == BTN_LEFT => {
-                self.uinput.tap(layout::KEY_ESC, &[]);
-                self.end_word(false);
+                let out = self.typing.key(layout::ESC, false, Instant::now(), self.keymap.as_mut());
+                self.send(out);
             }
             Target::Move if button == BTN_LEFT => {
                 let mouse = self.last_relative.is_some_and(|t| t.elapsed() < Duration::from_millis(500));
@@ -1187,10 +1187,9 @@ impl App {
                 });
             }
             Target::Resize => {
-                // Free resize with a right-drag, or after tapping on-screen Shift
-                // (the panel never has keyboard focus, so it can't see a physical Shift).
-                let free = button == BTN_RIGHT || self.typing.shift_active();
-                self.typing.clear_mods();
+                // Free resize with a right-drag. On-screen modifiers are for typing
+                // and don't change what the grip does.
+                let free = button == BTN_RIGHT;
                 self.drag = Some(Drag::Resize { start_local: self.pointer_pos, start_size: (self.width, self.height), free });
             }
             Target::Hide if button == BTN_LEFT => {

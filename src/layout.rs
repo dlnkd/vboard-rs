@@ -1,5 +1,7 @@
-//! Key grid: a function row plus standard ANSI geometry, 15 units wide, with
-//! the ISO key left of Z when the layout needs it (`< > |` on German, French).
+//! Key grid, 15 units wide: an optional function row, then ANSI-based rows
+//! laid out for one pointer (no right Shift, Ctrl or Super; Up above Down).
+//! The ISO key left of Z appears when the layout needs it (`< > |` on German,
+//! French), and right Alt when the layout uses it as AltGr.
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -82,6 +84,10 @@ pub const MOD_SUPER_L: u16 = 125;
 pub fn is_shift(code: u16) -> bool {
     code == MOD_SHIFT_L || code == MOD_SHIFT_R
 }
+
+/// Esc, which sits in the top strip rather than a key row. It is an ordinary
+/// special key, so held modifiers apply to it like any other.
+pub const ESC: Key = Key { code: KEY_ESC, width: 1.25, kind: Kind::Special("Esc") };
 
 const fn ch(code: u16) -> Key {
     Key { code, width: 1.0, kind: Kind::Char }

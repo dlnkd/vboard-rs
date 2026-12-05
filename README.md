@@ -25,7 +25,7 @@ It was inspired by [vboard](https://github.com/archisman-panigrahi/vboard) but i
 | Lock a modifier | Double-tap it (within KDE's double-click interval): stays on, shown with a bright ring, until tapped again |
 | Accept a suggestion | Click it; the word is completed and a space added |
 | Move | Drag the dotted grip (top right) |
-| Resize | Drag the arrow grip: keeps keyboard proportions (square keys). For free resizing, tap on-screen Shift first or right-drag the grip |
+| Resize | Drag the arrow grip: keeps keyboard proportions (square keys). For free resizing, right-drag the grip |
 | Hide | `×`, the tray icon, or `vboard-rs --toggle` |
 | Use another monitor | It opens on the monitor the pointer is on and can't be dragged across. Hide it, move the pointer to the other monitor, and show it again |
 | Theme | **Theme** in the tray menu: Dark (default), Light, or Follow system (switches live with KDE's light/dark setting) |
@@ -73,15 +73,21 @@ Your settings (`~/.config/vboard-rs`) and learned words (`~/.local/share/vboard-
 
 | File | What it does |
 |---|---|
-| `src/app.rs` | Wayland setup, input-method handling, pointer input, drawing; sends what `typing.rs` returns |
-| `src/typing.rs` | What a click types: modifiers, Caps, the word being typed, suggestions accepted. No Wayland, so it's tested directly |
-| `src/keymap.rs` | Live XKB keymap: labels, character → keystrokes, dead-key composition |
-| `src/layout.rs` | Key grid (optional function row + ANSI-based rows, plus the ISO and AltGr keys when needed; 15 units wide) |
+| `src/main.rs` | Command-line options, single-instance hand-off, starts the app |
+| `src/app.rs` | Wayland setup, input-method handling, pointer input, key repeat, drawing; sends what `typing.rs` returns through the input method or uinput |
+| `src/typing.rs` | What a click types: modifiers, Caps, the word being typed, accepted suggestions, what gets learned. No Wayland, so it's tested directly |
+| `src/keymap.rs` | Live XKB keymap: labels, character → keystrokes, dead-key composition, whether the layout needs the ISO key |
+| `src/layout.rs` | Key grid: optional function row plus rows laid out for one pointer, with the ISO and AltGr keys when needed; 15 units wide |
+| `src/modifiers.rs` | One-shot and double-tap-locked modifiers |
 | `src/predict.rs` | Frequency-ranked suggestions and learning |
 | `src/render.rs` | Rounded rectangles, icons, glyph cache |
-| `src/modifiers.rs` | One-shot and double-tap-locked modifiers |
 | `src/uinput.rs` | Virtual keyboard device |
-| `src/tray.rs`, `src/ipc.rs`, `src/kde.rs`, `src/config.rs` | Tray icon and About dialog (via kdialog), `--toggle` socket, KDE layout and light/dark tracking and notifications, settings |
+| `src/tray.rs` | Tray icon and menu; About dialog via kdialog |
+| `src/kde.rs` | KDE layout and light/dark tracking, notifications |
+| `src/ipc.rs` | Single-instance socket for `--toggle`, `--show`, `--hide`, `--quit` |
+| `src/config.rs` | Settings file |
+| `data/words.txt` | Word list with frequencies, for suggestions |
+| `install/` | `install.sh` (install and register with KWin), the uinput udev rule, `package.sh` (release tarball) |
 
 `vboard-rs --render-png FILE [dark|light] [typed-word]` draws the keyboard with default settings to a PNG; `docs/screenshot.png` is `--render-png docs/screenshot.png dark hel`.
 

@@ -291,6 +291,19 @@ mod tests {
     }
 
     #[test]
+    fn esc_takes_modifiers_like_any_key() {
+        let mut t = Test::new("us");
+        t.type_keys(&[KEY_H, KEY_I]);
+        t.click(MOD_CTRL_L);
+        t.now += Duration::from_secs(1);
+        let out = t.typing.key(layout::ESC, false, t.now, Some(&mut t.km));
+        assert_eq!(out, [Output::Key { code: layout::KEY_ESC, held: vec![MOD_CTRL_L] }]);
+        assert_eq!(t.typing.word(), "");
+        // One-shot Ctrl was used up by Esc.
+        assert_eq!(t.click(KEY_C), [text("c")]);
+    }
+
+    #[test]
     fn right_click_with_ctrl_adds_shift() {
         let mut t = Test::new("us");
         t.click(MOD_CTRL_L);
