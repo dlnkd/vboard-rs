@@ -10,6 +10,7 @@ mod modifiers;
 mod predict;
 mod render;
 mod tray;
+mod typing;
 mod uinput;
 
 pub enum Msg {

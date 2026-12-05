@@ -326,6 +326,16 @@ impl SystemKeymap {
     }
 }
 
+/// A keymap compiled from XKB names, as the compositor would send it.
+#[cfg(test)]
+pub fn for_layout(layout: &str, variant: &str) -> SystemKeymap {
+    let ctx = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
+    let km = xkb::Keymap::new_from_names(&ctx, "evdev", "pc105", layout, variant, None, xkb::KEYMAP_COMPILE_NO_FLAGS)
+        .expect("keymap");
+    let text = km.get_as_string(xkb::KEYMAP_FORMAT_TEXT_V1);
+    SystemKeymap::from_string(text, crate::layout::common_codes()).unwrap()
+}
+
 pub fn shift_code() -> u16 {
     KEY_LEFTSHIFT
 }
@@ -384,11 +394,7 @@ mod tests {
     use super::*;
 
     fn keymap_for(layout: &str, variant: &str) -> SystemKeymap {
-        let ctx = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
-        let km = xkb::Keymap::new_from_names(&ctx, "evdev", "pc105", layout, variant, None, xkb::KEYMAP_COMPILE_NO_FLAGS)
-            .expect("keymap");
-        let text = km.get_as_string(xkb::KEYMAP_FORMAT_TEXT_V1);
-        SystemKeymap::from_string(text, crate::layout::common_codes()).unwrap()
+        for_layout(layout, variant)
     }
 
     /// Replay strokes on a fresh xkb state + compose and return the text.

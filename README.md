@@ -73,7 +73,8 @@ Your settings (`~/.config/vboard-rs`) and learned words (`~/.local/share/vboard-
 
 | File | What it does |
 |---|---|
-| `src/app.rs` | Wayland setup, input-method handling, pointer input, key logic, drawing |
+| `src/app.rs` | Wayland setup, input-method handling, pointer input, drawing; sends what `typing.rs` returns |
+| `src/typing.rs` | What a click types: modifiers, Caps, the word being typed, suggestions accepted. No Wayland, so it's tested directly |
 | `src/keymap.rs` | Live XKB keymap: labels, character → keystrokes, dead-key composition |
 | `src/layout.rs` | Key grid (optional function row + ANSI-based rows, plus the ISO and AltGr keys when needed; 15 units wide) |
 | `src/predict.rs` | Frequency-ranked suggestions and learning |
@@ -84,7 +85,7 @@ Your settings (`~/.config/vboard-rs`) and learned words (`~/.local/share/vboard-
 
 `vboard-rs --render-png FILE [dark|light] [typed-word]` draws the keyboard with default settings to a PNG; `docs/screenshot.png` is `--render-png docs/screenshot.png dark hel`.
 
-`cargo test` round-trips every character through real XKB layouts: US, US-International, German (with and without dead keys), French, Swedish, Russian, and multi-layout setups, each with Caps Lock on and off. It also checks which layouts get the ISO key.
+`cargo test` round-trips every character through real XKB layouts: US, US-International, German (with and without dead keys), French, Swedish, Russian, and multi-layout setups, each with Caps Lock on and off. It also checks which layouts get the ISO key, and clicks through `src/typing.rs` on real layouts: Shift and its lock, Caps, Ctrl shortcuts, AltGr, Backspace, dead keys, suggestions, and what gets learned.
 
 ## Credits
 

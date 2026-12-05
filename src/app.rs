@@ -3,8 +3,6 @@
 
 use std::time::{Duration, Instant};
 
-use crate::modifiers::Modifiers as ModState;
-
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState, FrameCallbackData},
     delegate_registry,
@@ -53,10 +51,11 @@ use wayland_protocols::wp::input_method::zv1::client::{
 };
 
 use crate::config::{data_dir, Config, ThemeChoice};
-use crate::keymap::{self, SystemKeymap, Typed};
+use crate::keymap::{self, SystemKeymap};
 use crate::layout::{self, Key, Kind};
 use crate::predict::Predictor;
 use crate::render::{copy_to_argb, Renderer, Rgba};
+use crate::typing::{Output, Typing};
 use crate::uinput::Uinput;
 use crate::{ipc, kde, tray, Msg};
 
@@ -198,17 +197,13 @@ pub struct App {
     im_seen_reset: bool,
     im_content: Option<(u32, u32)>,
     im_text: Option<String>,
-    im_sensitive: bool,
     uinput: Uinput,
 
     rows: [Vec<Key>; layout::ROWS],
-    /// On-screen modifiers: tap for one-shot, double-tap to lock.
-    mods: ModState,
-    double_click: Duration,
-    caps: bool,
+    /// Modifiers, Caps, the word being typed: what a click types.
+    typing: Typing,
 
     predictor: Predictor,
-    word: String,
     suggestions: Vec<String>,
 
     config: Config,
@@ -265,7 +260,7 @@ impl Dispatch2<ZwpInputMethodV1, App> for ImData {
                 app.im_ctx = Some(id);
                 app.im_serial = None;
                 app.reset_im_tracking();
-                app.im_sensitive = false;
+                app.typing.sensitive = false;
                 app.end_word(false);
             }
             zwp_input_method_v1::Event::Deactivate { context } => {
@@ -308,7 +303,7 @@ impl Dispatch2<ZwpInputMethodContextV1, App> for ImContextData {
                     app.im_use_keys = true;
                 }
                 app.im_content = Some((hint, purpose));
-                app.im_sensitive = purpose == PURPOSE_PASSWORD || hint & HINT_SENSITIVE != 0;
+                app.typing.sensitive = purpose == PURPOSE_PASSWORD || hint & HINT_SENSITIVE != 0;
             }
             zwp_input_method_context_v1::Event::Reset => {
                 app.im_seen_reset = true;
@@ -453,14 +448,10 @@ pub fn run(mode: Mode) -> bool {
         im_content: None,
         im_text: None,
         im_serial: None,
-        im_sensitive: false,
         uinput: if keyboard { Uinput::new() } else { Uinput::disabled() },
         rows: layout::rows(false, false),
-        mods: ModState::default(),
-        double_click: crate::config::double_click_interval(),
-        caps: false,
+        typing: Typing::new(crate::config::double_click_interval()),
         predictor,
-        word: String::new(),
         suggestions: Vec::new(),
         config,
         tray,
@@ -515,7 +506,7 @@ fn render_to_file(app: &mut App, event_loop: &mut EventLoop<App>, path: &str, wo
     }
     app.width = 1000;
     app.height = layout::proportional_height(1000.0, app.config.function_row).round() as u32;
-    app.word = word.to_string();
+    app.typing.set_word(word);
     app.update_suggestions();
     let Some(pixmap) = app.render_pixmap(1.0) else { return false };
     match pixmap.save_png(path) {
@@ -672,23 +663,6 @@ impl App {
         }
     }
 
-    fn active_mods(&self) -> Vec<u16> {
-        self.mods.active()
-    }
-
-    fn command_active(&self) -> bool {
-        self.active_mods().iter().any(|&m| !layout::is_shift(m))
-    }
-
-    fn shift_active(&self) -> bool {
-        self.active_mods().iter().any(|&m| layout::is_shift(m))
-    }
-
-    /// Clear one-shot modifiers after a key press; locked ones stay.
-    fn clear_mods(&mut self) {
-        self.mods.clear_one_shot();
-    }
-
     /// Type text: through the input method when a text field is focused,
     /// otherwise as uinput key presses on the system layout.
     fn type_text(&mut self, text: &str) {
@@ -729,11 +703,33 @@ impl App {
     }
 
     fn end_word(&mut self, learn: bool) {
-        if learn && !self.im_sensitive && self.word.chars().count() > 1 {
-            self.predictor.learn(&self.word);
-            self.schedule_learned_save();
+        let out = self.typing.end_word(learn);
+        self.send(out);
+    }
+
+    /// Send what a click typed, then refresh the suggestions.
+    fn send(&mut self, outputs: Vec<Output>) {
+        for output in outputs {
+            match output {
+                Output::Text(text) => self.type_text(&text),
+                Output::Key { code, held } => self.uinput.tap(code, &held),
+                Output::Replace { delete, text } => {
+                    if let Some((ctx, serial)) = self.im_target() {
+                        ctx.delete_surrounding_text(-(delete.len() as i32), delete.len() as u32);
+                        ctx.commit_string(serial, text);
+                    } else {
+                        for _ in delete.chars() {
+                            self.uinput.tap(layout::KEY_BACKSPACE, &[]);
+                        }
+                        self.type_text(&text);
+                    }
+                }
+                Output::Learn(word) => {
+                    self.predictor.learn(&word);
+                    self.schedule_learned_save();
+                }
+            }
         }
-        self.word.clear();
         self.update_suggestions();
     }
 
@@ -754,8 +750,9 @@ impl App {
     }
 
     fn update_suggestions(&mut self) {
-        self.suggestions = if self.config.suggestions && !self.im_sensitive && !self.word.is_empty() {
-            self.predictor.suggest(&self.word, SUGGESTION_SLOTS)
+        let word = self.typing.word();
+        self.suggestions = if self.config.suggestions && !self.typing.sensitive && !word.is_empty() {
+            self.predictor.suggest(word, SUGGESTION_SLOTS)
         } else {
             Vec::new()
         };
@@ -764,83 +761,14 @@ impl App {
 
     fn accept_suggestion(&mut self, index: usize) {
         let Some(suggestion) = self.suggestions.get(index).cloned() else { return };
-        let typed = std::mem::take(&mut self.word);
-        if let Some(rest) = suggestion.strip_prefix(typed.as_str()) {
-            self.type_text(&format!("{rest} "));
-        } else if let Some((ctx, serial)) = self.im_target() {
-            // e.g. "dont" -> "don't": replace the typed word.
-            ctx.delete_surrounding_text(-(typed.len() as i32), typed.len() as u32);
-            ctx.commit_string(serial, format!("{suggestion} "));
-        } else {
-            for _ in typed.chars() {
-                self.uinput.tap(layout::KEY_BACKSPACE, &[]);
-            }
-            self.type_text(&format!("{suggestion} "));
-        }
-        self.word = suggestion;
-        self.end_word(true);
-        self.clear_mods();
+        let out = self.typing.accept(&suggestion);
+        self.send(out);
     }
 
     fn perform_key(&mut self, row: usize, index: usize, shifted_click: bool) {
         let key = self.rows[row][index];
-        match key.kind {
-            // Gaps get no hit target, so they never reach here.
-            Kind::Gap => {}
-            Kind::Modifier(_) => {
-                self.mods.tap(key.code, Instant::now(), self.double_click);
-            }
-            Kind::Caps => {
-                self.caps = !self.caps;
-                if let Some(km) = self.keymap.as_mut() {
-                    km.reset_compose();
-                }
-            }
-            Kind::Special(_) => {
-                let held = self.active_mods();
-                self.uinput.tap(key.code, &held);
-                let pending = self.keymap.as_ref().is_some_and(|km| km.compose_pending());
-                if key.code == layout::KEY_BACKSPACE && !self.command_active() {
-                    if pending {
-                        if let Some(km) = self.keymap.as_mut() {
-                            km.reset_compose();
-                        }
-                    } else {
-                        self.word.pop();
-                        self.update_suggestions();
-                    }
-                } else {
-                    let learn = matches!(key.code, layout::KEY_ENTER | layout::KEY_TAB);
-                    self.end_word(learn);
-                }
-                self.clear_mods();
-            }
-            Kind::Space | Kind::Char => {
-                if self.command_active() || self.keymap.is_none() {
-                    let mut held = self.active_mods();
-                    if shifted_click && !self.shift_active() {
-                        held.push(keymap::shift_code());
-                    }
-                    self.uinput.tap(key.code, &held);
-                    self.end_word(false);
-                } else {
-                    let shift = shifted_click || self.shift_active();
-                    let caps = self.caps;
-                    let typed = self.keymap.as_mut().map(|km| km.press(key.code, shift, caps));
-                    if let Some(Typed::Text(text)) = typed {
-                        self.type_text(&text);
-                        if text.chars().all(|c| c.is_alphabetic() || c == '\'') {
-                            self.word.push_str(&text);
-                            self.update_suggestions();
-                        } else {
-                            self.end_word(true);
-                        }
-                    }
-                }
-                self.clear_mods();
-            }
-        }
-        self.dirty = true;
+        let out = self.typing.key(key, shifted_click, Instant::now(), self.keymap.as_mut());
+        self.send(out);
     }
 
     fn start_repeat(&mut self, row: usize, index: usize) {
@@ -1081,8 +1009,8 @@ impl App {
         // Size text from a main-row key, not the shorter function row.
         let unit_h = self.hits.iter().find(|h| h.4 == Target::Key(1, 0)).map_or(40.0, |h| h.3);
         let font_px = (unit_h * 0.42).clamp(9.0, 30.0) * f;
-        let shift = self.shift_active();
-        let caps = self.caps;
+        let shift = self.typing.shift_active();
+        let caps = self.typing.caps();
         let layout_name = self.keymap.as_ref().map(|km| km.layout_name()).unwrap_or_default();
 
         for &(x, y, w, h, target) in &self.hits.clone() {
@@ -1117,8 +1045,8 @@ impl App {
                         }
                         Kind::Modifier(label) => {
                             small = true;
-                            locked_outline = self.mods.is_locked(key.code);
-                            let active = self.mods.is_active(key.code);
+                            locked_outline = self.typing.mods().is_locked(key.code);
+                            let active = self.typing.mods().is_active(key.code);
                             if active {
                                 text_color = p.on_accent;
                             }
@@ -1261,8 +1189,8 @@ impl App {
             Target::Resize => {
                 // Free resize with a right-drag, or after tapping on-screen Shift
                 // (the panel never has keyboard focus, so it can't see a physical Shift).
-                let free = button == BTN_RIGHT || self.shift_active();
-                self.clear_mods();
+                let free = button == BTN_RIGHT || self.typing.shift_active();
+                self.typing.clear_mods();
                 self.drag = Some(Drag::Resize { start_local: self.pointer_pos, start_size: (self.width, self.height), free });
             }
             Target::Hide if button == BTN_LEFT => {
