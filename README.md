@@ -24,8 +24,8 @@ It was inspired by [vboard](https://github.com/archisman-panigrahi/vboard) but i
 | Modifiers | Tap Shift/Ctrl/Alt/Super once: applies to the next key only (tap again to cancel) |
 | Lock a modifier | Double-tap it (within KDE's double-click interval): stays on, shown with a bright ring, until tapped again |
 | Accept a suggestion | Click it; the word is completed and a space added |
-| Move | Drag the dotted grip (top right) |
-| Resize | Drag the arrow grip: keeps keyboard proportions (square keys). For free resizing, right-drag the grip |
+| Move | Drag the dotted grip (top right, next to the resize grip) |
+| Resize | Drag the arrow grip in the top-right corner: that corner moves and the bottom-left corner stays put. Keeps keyboard proportions (square keys); for free resizing, right-drag the grip |
 | Hide | `×`, the tray icon, or `vboard-rs --toggle` |
 | Use another monitor | It opens on the monitor the pointer is on and can't be dragged across. Hide it, move the pointer to the other monitor, and show it again |
 | Theme | **Theme** in the tray menu: Dark (default), Light, or Follow system (switches live with KDE's light/dark setting) |
@@ -74,10 +74,11 @@ Your settings (`~/.config/vboard-rs`) and learned words (`~/.local/share/vboard-
 | File | What it does |
 |---|---|
 | `src/main.rs` | Command-line options, single-instance hand-off, starts the app |
-| `src/app.rs` | Wayland setup, input-method handling, pointer input, key repeat, drawing; sends what `typing.rs` returns through the input method or uinput |
+| `src/app.rs` | Wayland setup, pointer input, moving and resizing, key repeat, drawing; hands what `typing.rs` returns to `sink.rs` |
+| `src/sink.rs` | Where output goes: the input method when a text field is focused, uinput otherwise, including the fallback for clients that silently drop input-method text |
 | `src/typing.rs` | What a click types: modifiers, Caps, the word being typed, accepted suggestions, what gets learned. No Wayland, so it's tested directly |
 | `src/keymap.rs` | Live XKB keymap: labels, character → keystrokes, dead-key composition, whether the layout needs the ISO key |
-| `src/layout.rs` | Key grid: optional function row plus rows laid out for one pointer, with the ISO and AltGr keys when needed; 15 units wide |
+| `src/layout.rs` | Key grid: optional function row plus rows laid out for one pointer, with the ISO and AltGr keys when needed; 15 units wide. Also where every key, suggestion and grip sits on the panel, and resize sizes |
 | `src/modifiers.rs` | One-shot and double-tap-locked modifiers |
 | `src/predict.rs` | Frequency-ranked suggestions and learning |
 | `src/render.rs` | Rounded rectangles, icons, glyph cache |

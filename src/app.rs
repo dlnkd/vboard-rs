@@ -51,10 +51,11 @@ use wayland_protocols::wp::input_method::zv1::client::{
 };
 
 use crate::config::{data_dir, Config, ThemeChoice};
-use crate::keymap::{self, SystemKeymap};
-use crate::layout::{self, Key, Kind};
+use crate::keymap::SystemKeymap;
+use crate::layout::{self, Key, Kind, Rect, Target, SUGGESTION_SLOTS};
 use crate::predict::Predictor;
 use crate::render::{copy_to_argb, Renderer, Rgba};
+use crate::sink::{Notice, Sink};
 use crate::typing::{Output, Typing};
 use crate::uinput::Uinput;
 use crate::{ipc, kde, tray, Msg};
@@ -63,24 +64,10 @@ const BTN_LEFT: u32 = 0x110;
 const BTN_RIGHT: u32 = 0x111;
 const REPEAT_DELAY: Duration = Duration::from_millis(400);
 const REPEAT_INTERVAL: Duration = Duration::from_millis(100);
-const SUGGESTION_SLOTS: usize = 5;
 const MIN_W: u32 = 420;
 const MIN_H: u32 = 170;
 /// Upper bound for a saved size, before any output is known to fit it to.
 const MAX_SIDE: u32 = 8192;
-// zwp_text_input_v1 content purpose / hints
-const PURPOSE_PASSWORD: u32 = 8;
-const HINT_SENSITIVE: u32 = 0x40 | 0x80;
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Target {
-    Key(usize, usize),
-    Suggestion(usize),
-    Esc,
-    Move,
-    Resize,
-    Hide,
-}
 
 enum Drag {
     /// Moved with relative pointer deltas (surface-local positions shift as it moves).
@@ -89,9 +76,18 @@ enum Drag {
     /// (tablets, touchscreens, VM pointers): `grab` is where the handle was
     /// taken, surface-local.
     MoveAbsolute { grab: (f64, f64) },
-    /// The top-left corner stays put, so surface-local positions stay valid.
-    /// Keeps the keyboard ratio (square keys) unless `free`.
-    Resize { start_local: (f64, f64), start_size: (u32, u32), free: bool },
+    /// Moves the top-right corner, where the grip is; the bottom-left corner
+    /// stays at (x, `bottom`). Keeps square keys unless `free`.
+    Resize { start_size: (u32, u32), bottom: i32, free: bool, grab: Grab },
+}
+
+/// How a resize follows the pointer.
+enum Grab {
+    /// Summed relative pointer deltas (a mouse).
+    Relative { offset: (f64, f64) },
+    /// Absolute positions (tablets, touchscreens, VM pointers): where the
+    /// pointer was relative to the top-right corner when it took the grip.
+    Absolute { from_corner: (f64, f64) },
 }
 
 struct Palette {
@@ -153,8 +149,6 @@ pub struct App {
     layer: Option<LayerSurface>,
     pool: Option<SlotPool>,
     configured: bool,
-    width: u32,
-    height: u32,
     scale: i32,
     /// Fractional scaling (wp_fractional_scale_v1 + wp_viewporter): KWin's
     /// preferred scale in 120ths, 0 until it says. With it the buffer is drawn
@@ -165,7 +159,6 @@ pub struct App {
     scale120: u32,
     frame_pending: bool,
     dirty: bool,
-    margin: (i32, i32),
 
     pointer: Option<wl_pointer::WlPointer>,
     pointer_serial: u32,
@@ -176,6 +169,8 @@ pub struct App {
     /// The output the panel is on (from wl_surface.enter); its size bounds the panel.
     panel_output: Option<wl_output::WlOutput>,
     learned_save_pending: bool,
+    /// The config changed and is saved after the current events (not mid-drag).
+    config_dirty: bool,
     /// A margin change is in flight; positions until KWin confirms it may be stale.
     move_sync_pending: bool,
     keyboard: Option<wl_keyboard::WlKeyboard>,
@@ -187,17 +182,7 @@ pub struct App {
 
     keymap: Option<SystemKeymap>,
     group: u32,
-    im_ctx: Option<ZwpInputMethodContextV1>,
-    im_serial: Option<u32>,
-    /// Focus may have left the client's text field while its context stayed
-    /// active (a reset, then a new content type: Kickoff after Tab or a hover
-    /// over its categories). Such a client drops commits without a word, so
-    /// type keys, which follow focus like a real keyboard, until its text changes.
-    im_use_keys: bool,
-    im_seen_reset: bool,
-    im_content: Option<(u32, u32)>,
-    im_text: Option<String>,
-    uinput: Uinput,
+    sink: Sink,
 
     rows: [Vec<Key>; layout::ROWS],
     /// Modifiers, Caps, the word being typed: what a click types.
@@ -207,10 +192,11 @@ pub struct App {
     /// One entry per strip slot; words keep their slot while you type.
     suggestions: Vec<Option<String>>,
 
+    /// Settings, and the panel's position and size (x, y, width, height).
     config: Config,
     tray: Option<ksni::blocking::Handle<tray::Tray>>,
     renderer: Renderer,
-    hits: Vec<(f32, f32, f32, f32, Target)>,
+    hits: Vec<(Rect, Target)>,
     /// Desktop prefers dark (from the portal); used when the theme follows the system.
     system_dark: bool,
     exit: bool,
@@ -258,20 +244,15 @@ impl Dispatch2<ZwpInputMethodV1, App> for ImData {
     fn event(&self, app: &mut App, _: &ZwpInputMethodV1, event: zwp_input_method_v1::Event, _: &Connection, _: &QueueHandle<App>) {
         match event {
             zwp_input_method_v1::Event::Activate { id } => {
-                app.im_ctx = Some(id);
-                app.im_serial = None;
-                app.reset_im_tracking();
+                app.sink.activate(id);
                 app.typing.sensitive = false;
                 app.end_word(false);
             }
             zwp_input_method_v1::Event::Deactivate { context } => {
-                if app.im_ctx.as_ref() == Some(&context) {
-                    app.im_ctx = None;
-                    app.im_serial = None;
-                    app.reset_im_tracking();
+                let was_active = app.sink.deactivate(&context);
+                if was_active {
                     app.end_word(false);
                 }
-                context.destroy();
             }
             _ => {}
         }
@@ -294,30 +275,10 @@ impl Dispatch2<ZwpInputMethodContextV1, App> for ImContextData {
         _: &Connection,
         _: &QueueHandle<App>,
     ) {
-        if app.im_ctx.as_ref() != Some(ctx) {
-            return;
-        }
-        match event {
-            zwp_input_method_context_v1::Event::CommitState { serial } => app.im_serial = Some(serial),
-            zwp_input_method_context_v1::Event::ContentType { hint, purpose } => {
-                if app.im_seen_reset && app.im_content.is_some_and(|c| c != (hint, purpose)) {
-                    app.im_use_keys = true;
-                }
-                app.im_content = Some((hint, purpose));
-                app.typing.sensitive = purpose == PURPOSE_PASSWORD || hint & HINT_SENSITIVE != 0;
-            }
-            zwp_input_method_context_v1::Event::Reset => {
-                app.im_seen_reset = true;
-                app.end_word(false);
-            }
-            zwp_input_method_context_v1::Event::SurroundingText { text, .. } => {
-                if app.im_text.as_ref().is_some_and(|t| *t != text) {
-                    // The text changed, so a text field has focus again.
-                    app.im_use_keys = false;
-                }
-                app.im_text = Some(text);
-            }
-            _ => {}
+        match app.sink.context_event(ctx, event) {
+            Notice::WordReset => app.end_word(false),
+            Notice::Sensitive(sensitive) => app.typing.sensitive = sensitive,
+            Notice::Nothing => {}
         }
     }
 }
@@ -384,6 +345,15 @@ pub fn run(mode: Mode) -> bool {
         // Default settings, so the image doesn't depend on anyone's config.
         Mode::Render { theme, .. } => Config { theme: *theme, opacity: 1.0, ..Config::default() },
     };
+    // A hand-edited or damaged config can hold any size; a zero-sized
+    // layer surface is never shown, and a huge one can't be allocated.
+    let config = Config {
+        width: config.width.clamp(MIN_W, MAX_SIDE),
+        height: config.height.clamp(MIN_H, MAX_SIDE),
+        x: config.x.max(0),
+        y: config.y.max(0),
+        ..config
+    };
     let words = [data_dir().join("words.txt"), std::path::PathBuf::from("/usr/share/vboard-rs/words.txt")]
         .into_iter()
         .chain(std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.join("../../data/words.txt"))))
@@ -415,10 +385,6 @@ pub fn run(mode: Mode) -> bool {
         layer: None,
         pool: None,
         configured: false,
-        // A hand-edited or damaged config can hold any size; a zero-sized
-        // layer surface is never shown, and a huge one can't be allocated.
-        width: config.width.clamp(MIN_W, MAX_SIDE),
-        height: config.height.clamp(MIN_H, MAX_SIDE),
         scale: 1,
         fractional_manager: globals.bind(&qh, 1..=1, ProtocolData).ok(),
         viewporter: globals.bind(&qh, 1..=1, ProtocolData).ok(),
@@ -426,7 +392,6 @@ pub fn run(mode: Mode) -> bool {
         scale120: 0,
         frame_pending: false,
         dirty: false,
-        margin: (config.x.max(0), config.y.max(0)),
         pointer: None,
         pointer_serial: 0,
         relative_state: RelativePointerState::bind(&globals, &qh),
@@ -434,6 +399,7 @@ pub fn run(mode: Mode) -> bool {
         last_relative: None,
         panel_output: None,
         learned_save_pending: false,
+        config_dirty: false,
         move_sync_pending: false,
         keyboard: None,
         pointer_pos: (0.0, 0.0),
@@ -443,13 +409,7 @@ pub fn run(mode: Mode) -> bool {
         repeat: None,
         keymap: None,
         group: 0,
-        im_ctx: None,
-        im_use_keys: false,
-        im_seen_reset: false,
-        im_content: None,
-        im_text: None,
-        im_serial: None,
-        uinput: if keyboard { Uinput::new() } else { Uinput::disabled() },
+        sink: Sink::new(if keyboard { Uinput::new() } else { Uinput::disabled() }),
         rows: layout::rows(false, false),
         typing: Typing::new(crate::config::double_click_interval()),
         predictor,
@@ -468,7 +428,7 @@ pub fn run(mode: Mode) -> bool {
     if force_visible || app.config.start_visible {
         app.show();
     }
-    if !app.uinput.available() {
+    if !app.sink.uinput_available() {
         // Usually the udev rule (install.sh --system) is missing. Text still
         // works through the input method, but Enter, Backspace and the rest
         // silently wouldn't, and the log is somewhere nobody looks.
@@ -482,6 +442,10 @@ pub fn run(mode: Mode) -> bool {
         if let Err(err) = event_loop.dispatch(None, &mut app) {
             eprintln!("vboard: event loop error: {err}");
             break;
+        }
+        if app.config_dirty && app.drag.is_none() {
+            app.config.save();
+            app.config_dirty = false;
         }
         if app.dirty && !app.frame_pending {
             app.draw();
@@ -505,14 +469,14 @@ fn render_to_file(app: &mut App, event_loop: &mut EventLoop<App>, path: &str, wo
         eprintln!("vboard: no keymap received; can't render labels");
         return false;
     }
-    app.width = 1000;
-    app.height = layout::proportional_height(1000.0, app.config.function_row).round() as u32;
+    app.config.width = 1000;
+    app.config.height = layout::proportional_height(1000.0, app.config.function_row).round() as u32;
     app.typing.set_word(word);
     app.update_suggestions();
     let Some(pixmap) = app.render_pixmap(1.0) else { return false };
     match pixmap.save_png(path) {
         Ok(()) => {
-            eprintln!("vboard: wrote {path} ({}x{})", app.width, app.height);
+            eprintln!("vboard: wrote {path} ({}x{})", app.config.width, app.config.height);
             true
         }
         Err(err) => {
@@ -539,13 +503,13 @@ impl App {
             Msg::Quit => self.exit = true,
             Msg::Suggestions(on) => {
                 self.config.suggestions = on;
-                self.config.save();
+                self.config_dirty = true;
                 self.update_suggestions();
                 self.update_tray();
             }
             Msg::Theme(theme) => {
                 self.config.theme = theme;
-                self.config.save();
+                self.config_dirty = true;
                 self.dirty = true;
                 self.update_tray();
             }
@@ -555,7 +519,7 @@ impl App {
             }
             Msg::FunctionRow(on) => {
                 self.config.function_row = on;
-                self.config.save();
+                self.config_dirty = true;
                 self.hover = None;
                 self.pressed = None;
                 self.stop_repeat();
@@ -604,17 +568,16 @@ impl App {
         layer.set_anchor(Anchor::TOP | Anchor::LEFT);
         layer.set_exclusive_zone(-1);
         layer.set_keyboard_interactivity(KeyboardInteractivity::None);
-        layer.set_margin(self.margin.1, 0, 0, self.margin.0);
-        layer.set_size(self.width, self.height);
+        layer.set_margin(self.config.y, 0, 0, self.config.x);
+        layer.set_size(self.config.width, self.config.height);
         layer.commit();
         self.layer = Some(layer);
         self.configured = false;
         self.frame_pending = false;
-        // Saved now: at logout KWin terminates the process, so a later save
-        // never comes, and a hide followed by a show would leave the saved
-        // config saying hidden.
+        // Saved right after this event: at logout KWin terminates the process,
+        // and a hide followed by a show would leave the saved config saying hidden.
         self.config.start_visible = true;
-        self.config.save();
+        self.config_dirty = true;
         self.update_tray();
     }
 
@@ -641,7 +604,7 @@ impl App {
         self.configured = false;
         self.frame_pending = false;
         self.config.start_visible = false;
-        self.config.save();
+        self.config_dirty = true;
         self.predictor.save();
         self.update_tray();
     }
@@ -664,45 +627,6 @@ impl App {
         }
     }
 
-    /// Type text: through the input method when a text field is focused,
-    /// otherwise as uinput key presses on the system layout.
-    fn type_text(&mut self, text: &str) {
-        if let Some((ctx, serial)) = self.im_target() {
-            ctx.commit_string(serial, text.to_string());
-            return;
-        }
-        let Some(km) = self.keymap.as_mut() else { return };
-        let level3 = km.level3_code();
-        for ch in text.chars() {
-            let Some((strokes, _)) = km.plan_char(ch, false) else { continue };
-            for stroke in strokes {
-                let mut held = Vec::new();
-                if stroke.shift {
-                    held.push(keymap::shift_code());
-                }
-                if stroke.level3 {
-                    held.extend(level3);
-                }
-                self.uinput.tap(stroke.code, &held);
-            }
-        }
-    }
-
-    /// The input method context to commit to, unless typing keys is safer.
-    fn im_target(&self) -> Option<(ZwpInputMethodContextV1, u32)> {
-        match (&self.im_ctx, self.im_serial) {
-            (Some(ctx), Some(serial)) if !self.im_use_keys => Some((ctx.clone(), serial)),
-            _ => None,
-        }
-    }
-
-    fn reset_im_tracking(&mut self) {
-        self.im_use_keys = false;
-        self.im_seen_reset = false;
-        self.im_content = None;
-        self.im_text = None;
-    }
-
     fn end_word(&mut self, learn: bool) {
         let out = self.typing.end_word(learn);
         self.send(out);
@@ -712,23 +636,11 @@ impl App {
     fn send(&mut self, outputs: Vec<Output>) {
         for output in outputs {
             match output {
-                Output::Text(text) => self.type_text(&text),
-                Output::Key { code, held } => self.uinput.tap(code, &held),
-                Output::Replace { delete, text } => {
-                    if let Some((ctx, serial)) = self.im_target() {
-                        ctx.delete_surrounding_text(-(delete.len() as i32), delete.len() as u32);
-                        ctx.commit_string(serial, text);
-                    } else {
-                        for _ in delete.chars() {
-                            self.uinput.tap(layout::KEY_BACKSPACE, &[]);
-                        }
-                        self.type_text(&text);
-                    }
-                }
                 Output::Learn(word) => {
                     self.predictor.learn(&word);
                     self.schedule_learned_save();
                 }
+                output => self.sink.send(output, self.keymap.as_mut()),
             }
         }
         self.update_suggestions();
@@ -793,60 +705,19 @@ impl App {
     // ------------------------------------------------------------ geometry
 
     fn layout_hits(&mut self) {
-        let (w, h) = (self.width as f32, self.height as f32);
-        let pad = layout::PAD;
-        let gap = 4.0;
-        let unit = (w - 2.0 * pad) / layout::UNITS;
-        // Row 0 is the function row, which can be turned off from the tray.
-        let first_row = if self.config.function_row { 0 } else { 1 };
-        let weights: f32 = layout::ROW_WEIGHTS[first_row..].iter().sum();
-        let strip_h = (h - 2.0 * pad) / (weights + layout::STRIP_WEIGHT) * layout::STRIP_WEIGHT;
-        let row_h = (h - 2.0 * pad - strip_h) / weights;
-        let mut hits = Vec::new();
-
-        let mut x = pad;
-        let mut strip = |width: f32, target: Target, hits: &mut Vec<_>| {
-            hits.push((x + gap / 2.0, pad + gap / 2.0, unit * width - gap, strip_h - gap, target));
-            x += unit * width;
-        };
-        strip(1.25, Target::Esc, &mut hits);
-        for i in 0..SUGGESTION_SLOTS {
-            strip(11.25 / SUGGESTION_SLOTS as f32, Target::Suggestion(i), &mut hits);
-        }
-        strip(1.0, Target::Move, &mut hits);
-        strip(0.75, Target::Resize, &mut hits);
-        strip(0.75, Target::Hide, &mut hits);
-
-        let mut y = pad + strip_h;
-        for (r, row) in self.rows.iter().enumerate().skip(first_row) {
-            let height = row_h * layout::ROW_WEIGHTS[r];
-            let mut x = pad;
-            for (i, key) in row.iter().enumerate() {
-                if key.kind == Kind::Gap {
-                    x += unit * key.width;
-                    continue;
-                }
-                hits.push((x + gap / 2.0, y + gap / 2.0, unit * key.width - gap, height - gap, Target::Key(r, i)));
-                x += unit * key.width;
-            }
-            y += height;
-        }
-        self.hits = hits;
+        let (w, h) = (self.config.width as f32, self.config.height as f32);
+        self.hits = layout::targets(w, h, self.config.function_row, &self.rows);
     }
 
     fn hit(&self, (px, py): (f64, f64)) -> Option<Target> {
-        let (px, py) = (px as f32, py as f32);
-        self.hits
-            .iter()
-            .find(|(x, y, w, h, _)| px >= *x && px < x + w && py >= *y && py < y + h)
-            .map(|hit| hit.4)
+        self.hits.iter().find(|(r, _)| r.contains(px as f32, py as f32)).map(|hit| hit.1)
     }
 
     fn set_cursor(&self, target: Option<Target>) {
         if let Some(device) = &self.cursor_device {
             let shape = match target {
                 Some(Target::Move) => Shape::Move,
-                Some(Target::Resize) => Shape::NwseResize,
+                Some(Target::Resize) => Shape::NeswResize,
                 _ => Shape::Default,
             };
             device.set_shape(self.pointer_serial, shape);
@@ -866,31 +737,25 @@ impl App {
         if self.drag.is_some() || ow <= 0 || oh <= 0 {
             return;
         }
-        let (mut w, mut h) = (self.width, self.height);
+        let (mut w, mut h) = (self.config.width, self.config.height);
         if w as i32 > ow || h as i32 > oh {
             // Shrink, keeping the panel's shape.
             let f = (ow as f32 / w as f32).min(oh as f32 / h as f32);
             w = ((w as f32 * f).floor() as u32).max(MIN_W.min(ow as u32));
             h = ((h as f32 * f).floor() as u32).max(MIN_H.min(oh as u32));
         }
-        let x = self.margin.0.clamp(0, (ow - w as i32).max(0));
-        let y = self.margin.1.clamp(0, (oh - h as i32).max(0));
-        if (w, h) == (self.width, self.height) && (x, y) == self.margin {
+        let x = self.config.x.clamp(0, (ow - w as i32).max(0));
+        let y = self.config.y.clamp(0, (oh - h as i32).max(0));
+        if (w, h, x, y) == (self.config.width, self.config.height, self.config.x, self.config.y) {
             return;
         }
-        self.width = w;
-        self.height = h;
-        self.margin = (x, y);
+        (self.config.width, self.config.height, self.config.x, self.config.y) = (w, h, x, y);
         if let Some(layer) = &self.layer {
             layer.set_size(w, h);
             layer.set_margin(y, 0, 0, x);
             layer.commit();
         }
-        self.config.x = x;
-        self.config.y = y;
-        self.config.width = w;
-        self.config.height = h;
-        self.config.save();
+        self.config_dirty = true;
         self.dirty = true;
     }
 
@@ -982,7 +847,7 @@ impl App {
         match &self.fractional {
             Some((_, viewport)) if fractional => {
                 surface.set_buffer_scale(1);
-                viewport.set_destination(self.width as i32, self.height as i32);
+                viewport.set_destination(self.config.width as i32, self.config.height as i32);
             }
             _ => surface.set_buffer_scale(self.scale.max(1)),
         }
@@ -1000,7 +865,7 @@ impl App {
     fn render_pixmap(&mut self, f: f32) -> Option<Pixmap> {
         self.layout_hits();
         let p = self.palette();
-        let (pw, ph) = ((self.width as f32 * f).round() as i32, (self.height as f32 * f).round() as i32);
+        let (pw, ph) = ((self.config.width as f32 * f).round() as i32, (self.config.height as f32 * f).round() as i32);
         let mut pixmap = Pixmap::new(pw as u32, ph as u32)?;
 
         let alpha = (self.config.opacity * 255.0) as u8;
@@ -1008,14 +873,14 @@ impl App {
         self.renderer.fill_round_rect(&mut pixmap, 0.0, 0.0, pw as f32, ph as f32, 12.0 * f, bg);
 
         // Size text from a main-row key, not the shorter function row.
-        let unit_h = self.hits.iter().find(|h| h.4 == Target::Key(1, 0)).map_or(40.0, |h| h.3);
+        let unit_h = self.hits.iter().find(|h| h.1 == Target::Key(1, 0)).map_or(40.0, |h| h.0.h);
         let font_px = (unit_h * 0.42).clamp(9.0, 30.0) * f;
         let shift = self.typing.shift_active();
         let caps = self.typing.caps();
         let layout_name = self.keymap.as_ref().map(|km| km.layout_name()).unwrap_or_default();
 
-        for &(x, y, w, h, target) in &self.hits.clone() {
-            let (x, y, w, h) = (x * f, y * f, w * f, h * f);
+        for &(rect, target) in &self.hits.clone() {
+            let (x, y, w, h) = (rect.x * f, rect.y * f, rect.w * f, rect.h * f);
             let hovered = self.hover == Some(target);
             let pressed = self.pressed == Some(target);
             let mut text_color = p.text;
@@ -1133,13 +998,13 @@ impl App {
                 }
             }
             "@resize" => {
-                // Two-headed diagonal arrow (top-left to bottom-right), matching
-                // the resize cursor.
+                // Two-headed diagonal arrow (bottom-left to top-right), matching
+                // the resize cursor and the corner the grip moves.
                 let s = std::f32::consts::FRAC_1_SQRT_2;
                 let (head_len, head_half) = (r * 0.75, r * 0.45);
                 for sign in [-1.0f32, 1.0] {
-                    let (dx, dy) = (sign * s, sign * s); // direction toward this tip
-                    let tip = (cx + sign * r, cy + sign * r);
+                    let (dx, dy) = (sign * s, -sign * s); // direction toward this tip
+                    let tip = (cx + sign * r, cy - sign * r);
                     let base = (tip.0 - dx * head_len, tip.1 - dy * head_len);
                     let (px, py) = (-dy, dx); // perpendicular
                     self.renderer.fill_polygon(
@@ -1149,7 +1014,7 @@ impl App {
                     );
                 }
                 let inset = head_len * s * 0.9;
-                self.renderer.line(pixmap, (cx - r + inset, cy - r + inset), (cx + r - inset, cy + r - inset), 1.6 * f, dim);
+                self.renderer.line(pixmap, (cx - r + inset, cy + r - inset), (cx + r - inset, cy - r + inset), 1.6 * f, dim);
             }
             _ => return false,
         }
@@ -1180,9 +1045,8 @@ impl App {
                 self.send(out);
             }
             Target::Move if button == BTN_LEFT => {
-                let mouse = self.last_relative.is_some_and(|t| t.elapsed() < Duration::from_millis(500));
-                self.drag = Some(if mouse {
-                    Drag::Move { offset: (0.0, 0.0), start_margin: self.margin }
+                self.drag = Some(if self.pointer_is_mouse() {
+                    Drag::Move { offset: (0.0, 0.0), start_margin: (self.config.x, self.config.y) }
                 } else {
                     Drag::MoveAbsolute { grab: self.pointer_pos }
                 });
@@ -1190,8 +1054,17 @@ impl App {
             Target::Resize => {
                 // Free resize with a right-drag. On-screen modifiers are for typing
                 // and don't change what the grip does.
-                let free = button == BTN_RIGHT;
-                self.drag = Some(Drag::Resize { start_local: self.pointer_pos, start_size: (self.width, self.height), free });
+                let grab = if self.pointer_is_mouse() {
+                    Grab::Relative { offset: (0.0, 0.0) }
+                } else {
+                    Grab::Absolute { from_corner: (self.config.width as f64 - self.pointer_pos.0, self.pointer_pos.1) }
+                };
+                self.drag = Some(Drag::Resize {
+                    start_size: (self.config.width, self.config.height),
+                    bottom: self.config.y + self.config.height as i32,
+                    free: button == BTN_RIGHT,
+                    grab,
+                });
             }
             Target::Hide if button == BTN_LEFT => {
                 self.pressed = None;
@@ -1204,39 +1077,22 @@ impl App {
     fn on_release(&mut self) {
         self.stop_repeat();
         if self.drag.take().is_some() {
-            self.config.x = self.margin.0;
-            self.config.y = self.margin.1;
-            self.config.width = self.width;
-            self.config.height = self.height;
-            self.config.save();
+            self.config_dirty = true;
         }
         self.pressed = None;
         self.dirty = true;
     }
 
     fn on_motion(&mut self) {
-        if let Some(&Drag::Resize { start_local, start_size, free }) = self.drag.as_ref() {
-            let dx = (self.pointer_pos.0 - start_local.0) as f32;
-            let dy = (self.pointer_pos.1 - start_local.1) as f32;
-            let (w, h) = if free {
-                (
-                    (start_size.0 as f32 + dx).max(MIN_W as f32),
-                    (start_size.1 as f32 + dy).max(MIN_H as f32),
-                )
-            } else {
-                let fr = self.config.function_row;
-                // Nearest fixed-ratio size to where the pointer puts the corner.
-                let target = (start_size.0 as f32 + dx, start_size.1 as f32 + dy);
-                let mut w = layout::proportional_fit(target.0, target.1, fr);
-                w = w.max(MIN_W as f32).max(layout::proportional_width(MIN_H as f32, fr));
-                (w, layout::proportional_height(w, fr))
-            };
-            let (w, h) = (w.round() as u32, h.round() as u32);
-            if (w, h) != (self.width, self.height)
-                && let Some(layer) = &self.layer
-            {
-                layer.set_size(w, h);
-                layer.commit();
+        if let Some(Drag::Resize { grab: Grab::Absolute { from_corner }, .. }) = self.drag.as_ref() {
+            // Positions are relative to the surface as KWin last placed it, so
+            // only trust them once the last resize is confirmed.
+            if !self.move_sync_pending {
+                let (fx, fy) = *from_corner;
+                let (px, py) = self.pointer_pos;
+                // Where the pointer puts the top-right corner, surface-local.
+                let (right, top) = (px + fx, py - fy);
+                self.resize_to((right as f32, self.config.height as f32 - top as f32));
             }
             return;
         }
@@ -1244,8 +1100,8 @@ impl App {
             // Positions are relative to where the surface was when KWin sent them,
             // so only trust them once the last margin change is confirmed.
             if !self.move_sync_pending {
-                let x = self.margin.0 + (self.pointer_pos.0 - grab.0).round() as i32;
-                let y = self.margin.1 + (self.pointer_pos.1 - grab.1).round() as i32;
+                let x = self.config.x + (self.pointer_pos.0 - grab.0).round() as i32;
+                let y = self.config.y + (self.pointer_pos.1 - grab.1).round() as i32;
                 if self.set_position(x, y) {
                     self.conn.display().sync(&self.qh, MoveSync);
                     self.move_sync_pending = true;
@@ -1266,24 +1122,56 @@ impl App {
 
     fn on_relative_motion(&mut self, delta: (f64, f64)) {
         self.last_relative = Some(Instant::now());
-        let Some(Drag::Move { offset, start_margin }) = self.drag.as_mut() else { return };
-        offset.0 += delta.0;
-        offset.1 += delta.1;
-        let x = start_margin.0 + offset.0.round() as i32;
-        let y = start_margin.1 + offset.1.round() as i32;
-        self.set_position(x, y);
+        match self.drag.as_mut() {
+            Some(Drag::Move { offset, start_margin }) => {
+                offset.0 += delta.0;
+                offset.1 += delta.1;
+                let x = start_margin.0 + offset.0.round() as i32;
+                let y = start_margin.1 + offset.1.round() as i32;
+                self.set_position(x, y);
+            }
+            Some(Drag::Resize { start_size, grab: Grab::Relative { offset }, .. }) => {
+                offset.0 += delta.0;
+                offset.1 += delta.1;
+                let target = (start_size.0 as f32 + offset.0 as f32, start_size.1 as f32 - offset.1 as f32);
+                self.resize_to(target);
+            }
+            _ => {}
+        }
+    }
+
+    /// A recent relative motion means the pointer is a mouse.
+    fn pointer_is_mouse(&self) -> bool {
+        self.last_relative.is_some_and(|t| t.elapsed() < Duration::from_millis(500))
+    }
+
+    /// During a resize drag: ask for the size that puts the top-right corner
+    /// at `target` (width, height). The margin follows in `configure`, with the
+    /// new size, so the bottom edge doesn't jump.
+    fn resize_to(&mut self, target: (f32, f32)) {
+        let Some(&Drag::Resize { bottom, free, .. }) = self.drag.as_ref() else { return };
+        let max_w = self.output_size().map_or(MAX_SIDE as i32, |(ow, _)| ow - self.config.x);
+        let max = (max_w.min(MAX_SIDE as i32) as f32, bottom.min(MAX_SIDE as i32) as f32);
+        let min = (MIN_W as f32, MIN_H as f32);
+        let (w, h) = layout::resize(target, free, self.config.function_row, min, max);
+        if (w, h) != (self.config.width, self.config.height)
+            && let Some(layer) = &self.layer
+        {
+            layer.set_size(w, h);
+            layer.commit();
+        }
     }
 
     /// Moves the panel (clamped to the output); returns whether it moved.
     fn set_position(&mut self, mut x: i32, mut y: i32) -> bool {
         if let Some((ow, oh)) = self.output_size() {
-            x = x.clamp(0, (ow - self.width as i32).max(0));
-            y = y.clamp(0, (oh - self.height as i32).max(0));
+            x = x.clamp(0, (ow - self.config.width as i32).max(0));
+            y = y.clamp(0, (oh - self.config.height as i32).max(0));
         }
-        if (x, y) == self.margin {
+        if (x, y) == (self.config.x, self.config.y) {
             return false;
         }
-        self.margin = (x, y);
+        (self.config.x, self.config.y) = (x, y);
         if let Some(layer) = &self.layer {
             layer.set_margin(y, 0, 0, x);
             layer.commit();
@@ -1354,10 +1242,25 @@ impl LayerShellHandler for App {
 
     fn configure(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &LayerSurface, configure: LayerSurfaceConfigure, _: u32) {
         if configure.new_size.0 > 0 {
-            self.width = configure.new_size.0;
+            self.config.width = configure.new_size.0;
         }
         if configure.new_size.1 > 0 {
-            self.height = configure.new_size.1;
+            self.config.height = configure.new_size.1;
+        }
+        if let Some(&Drag::Resize { bottom, .. }) = self.drag.as_ref()
+            && let Some(layer) = &self.layer
+        {
+            // The top edge moved: keep the bottom edge where it was. The margin
+            // is applied by the commit that attaches the new-size buffer.
+            self.config.y = (bottom - self.config.height as i32).max(0);
+            layer.set_margin(self.config.y, 0, 0, self.config.x);
+            self.configured = true;
+            self.frame_pending = false;
+            self.draw();
+            // Pointer positions are stale until KWin has applied it.
+            self.conn.display().sync(&self.qh, MoveSync);
+            self.move_sync_pending = true;
+            return;
         }
         if !self.configured {
             self.schedule_offscreen_check();

@@ -65,6 +65,94 @@ pub fn proportional_fit(target_w: f32, target_h: f32, function_row: bool) -> f32
     (target_w + slope * (target_h - offset)) / (1.0 + slope * slope)
 }
 
+/// Something on the panel the pointer can hit.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Target {
+    /// Row and index into `rows()`.
+    Key(usize, usize),
+    Suggestion(usize),
+    Esc,
+    Move,
+    Resize,
+    Hide,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Rect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+impl Rect {
+    pub fn contains(&self, px: f32, py: f32) -> bool {
+        px >= self.x && px < self.x + self.w && py >= self.y && py < self.y + self.h
+    }
+}
+
+pub const SUGGESTION_SLOTS: usize = 5;
+/// Space between neighbouring keys, in logical pixels.
+const KEY_GAP: f32 = 4.0;
+
+/// The top strip, left to right, in key units (`None` is empty space). Hide
+/// has space on both sides, so a near miss on a suggestion or the move grip
+/// doesn't hide the keyboard. Resize sits at the top-right corner, the corner
+/// it moves.
+fn strip() -> Vec<(Option<Target>, f32)> {
+    let mut items = vec![(Some(Target::Esc), 1.25)];
+    items.extend((0..SUGGESTION_SLOTS).map(|i| (Some(Target::Suggestion(i)), 10.25 / SUGGESTION_SLOTS as f32)));
+    items.extend([(None, 0.5), (Some(Target::Hide), 0.75), (None, 0.5), (Some(Target::Move), 1.0), (Some(Target::Resize), 0.75)]);
+    items
+}
+
+/// Where everything is on a `width` x `height` panel, in logical pixels.
+pub fn targets(width: f32, height: f32, function_row: bool, rows: &[Vec<Key>; ROWS]) -> Vec<(Rect, Target)> {
+    let unit = (width - 2.0 * PAD) / UNITS;
+    let first_row = if function_row { 0 } else { 1 };
+    let row_unit = (height - 2.0 * PAD) / rows_weight(function_row);
+    let inset = |x: f32, y: f32, w: f32, h: f32| Rect { x: x + KEY_GAP / 2.0, y: y + KEY_GAP / 2.0, w: w - KEY_GAP, h: h - KEY_GAP };
+    let mut out = Vec::new();
+
+    let (mut x, strip_h) = (PAD, row_unit * STRIP_WEIGHT);
+    for (target, width) in strip() {
+        if let Some(target) = target {
+            out.push((inset(x, PAD, unit * width, strip_h), target));
+        }
+        x += unit * width;
+    }
+
+    let mut y = PAD + strip_h;
+    for (r, row) in rows.iter().enumerate().skip(first_row) {
+        let h = row_unit * ROW_WEIGHTS[r];
+        let mut x = PAD;
+        for (i, key) in row.iter().enumerate() {
+            if key.kind != Kind::Gap {
+                out.push((inset(x, y, unit * key.width, h), Target::Key(r, i)));
+            }
+            x += unit * key.width;
+        }
+        y += h;
+    }
+    out
+}
+
+/// Panel size for a resize drag that puts the top-right corner at `target`
+/// (width, height), clamped to `min` and `max`. Unless `free`, keeps square
+/// keys.
+pub fn resize(target: (f32, f32), free: bool, function_row: bool, min: (f32, f32), max: (f32, f32)) -> (u32, u32) {
+    let max = (max.0.max(min.0), max.1.max(min.1));
+    let (w, h) = if free {
+        (target.0.clamp(min.0, max.0), target.1.clamp(min.1, max.1))
+    } else {
+        let lo = min.0.max(proportional_width(min.1, function_row));
+        let hi = max.0.min(proportional_width(max.1, function_row)).max(lo);
+        let w = proportional_fit(target.0, target.1, function_row).clamp(lo, hi);
+        (w, proportional_height(w, function_row))
+    };
+    (w.round() as u32, h.round() as u32)
+}
+
 pub const KEY_ESC: u16 = 1;
 pub const KEY_BACKSPACE: u16 = 14;
 pub const KEY_TAB: u16 = 15;
@@ -234,5 +322,49 @@ mod tests {
             let total: f32 = row.iter().map(|k| k.width).sum();
             assert!((total - super::UNITS).abs() < 1e-4, "row width {total}");
         }
+    }
+
+    #[test]
+    fn strip_is_fifteen_units() {
+        let total: f32 = super::strip().iter().map(|(_, w)| w).sum();
+        assert!((total - super::UNITS).abs() < 1e-4, "strip width {total}");
+    }
+
+    #[test]
+    fn targets_dont_overlap_and_resize_is_top_right() {
+        use super::Target;
+        for function_row in [false, true] {
+            let (w, h) = (1000.0, super::proportional_height(1000.0, function_row));
+            let t = super::targets(w, h, function_row, &super::rows(true, true));
+            for (i, (a, _)) in t.iter().enumerate() {
+                for (b, _) in &t[i + 1..] {
+                    let overlap = a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+                    assert!(!overlap, "{a:?} overlaps {b:?}");
+                }
+            }
+            let resize = t.iter().find(|(_, t)| *t == Target::Resize).unwrap().0;
+            let rightmost = t.iter().map(|(r, _)| r.x + r.w).fold(0.0, f32::max);
+            assert!((resize.x + resize.w - rightmost).abs() < 1e-2);
+            assert!(t.iter().all(|(r, _)| r.y >= resize.y));
+            // Hide doesn't touch Move or the last suggestion.
+            let find = |target| t.iter().find(|(_, x)| *x == target).unwrap().0;
+            let hide = find(Target::Hide);
+            assert!(find(Target::Move).x - (hide.x + hide.w) > 20.0);
+            let last = find(Target::Suggestion(super::SUGGESTION_SLOTS - 1));
+            assert!(hide.x - (last.x + last.w) > 20.0);
+        }
+    }
+
+    #[test]
+    fn resize_keeps_square_keys_and_limits() {
+        let fr = false;
+        let (min, max) = ((420.0, 170.0), (3000.0, 600.0));
+        let (w, h) = super::resize((1200.0, 470.0), false, fr, min, max);
+        assert!((super::proportional_height(w as f32, fr) - h as f32).abs() <= 1.0);
+        // Taller than there is room above the bottom edge: capped.
+        let (_, h) = super::resize((3000.0, 2000.0), false, fr, min, max);
+        assert!(h as f32 <= 600.5);
+        // Free: each side on its own, within limits.
+        assert_eq!(super::resize((100.0, 5000.0), true, fr, min, max), (420, 600));
     }
 }

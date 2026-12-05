@@ -9,6 +9,7 @@ mod layout;
 mod modifiers;
 mod predict;
 mod render;
+mod sink;
 mod tray;
 mod typing;
 mod uinput;
@@ -61,8 +62,7 @@ fn main() {
     if std::env::var_os("WAYLAND_SOCKET").is_some() {
         // Launched by KWin as the input method: take over from any manual
         // instance, and follow the saved visibility rather than --show.
-        let _ = ipc::send("quit");
-        std::thread::sleep(std::time::Duration::from_millis(200));
+        ipc::quit_and_wait(std::time::Duration::from_secs(2));
         let ok = app::run(app::Mode::Keyboard { force_visible: false });
         std::process::exit(if ok { 0 } else { 1 });
     }

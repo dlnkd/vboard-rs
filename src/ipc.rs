@@ -3,6 +3,7 @@
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use smithay_client_toolkit::reexports::calloop::channel::Sender;
 
@@ -27,9 +28,27 @@ pub fn send(command: &str) -> std::io::Result<bool> {
     }
 }
 
-/// Listen for commands on a background thread.
+/// Ask a running instance to quit and wait (up to `timeout`) until it has:
+/// its socket stops accepting connections when the process is gone.
+pub fn quit_and_wait(timeout: Duration) {
+    if !matches!(send("quit"), Ok(true)) {
+        return;
+    }
+    let deadline = Instant::now() + timeout;
+    while Instant::now() < deadline && UnixStream::connect(socket_path()).is_ok() {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Listen for commands on a background thread. If another instance is
+/// already listening, its socket is left alone and commands go to it.
 pub fn listen(tx: Sender<Msg>) {
     let path = socket_path();
+    if UnixStream::connect(&path).is_ok() {
+        eprintln!("vboard: another instance is listening on {}", path.display());
+        return;
+    }
+    // Left behind by an instance that has exited.
     let _ = std::fs::remove_file(&path);
     let listener = match UnixListener::bind(&path) {
         Ok(listener) => listener,
