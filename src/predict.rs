@@ -8,10 +8,10 @@ use std::fs;
 use std::path::PathBuf;
 
 /// A suggestion is shown only if clicking it saves at least this many clicks
-/// over typing the rest of the word and a space. A suggestion click also
-/// costs a trip to the strip and reading the choices, so saving one click
-/// ("help" after "hel") is worth less than just clicking the next letter.
-const MIN_CLICKS_SAVED: usize = 2;
+/// over typing the rest of the word and a space. One shows every completion
+/// ("help" after "hel" saves one: "p" and space); it hides only the word
+/// already typed.
+const MIN_CLICKS_SAVED: usize = 1;
 
 struct Word {
     /// Lowercase, apostrophes removed: what typed prefixes are matched against.
@@ -180,16 +180,17 @@ mod tests {
     #[test]
     fn ranks_by_frequency() {
         let p = predictor();
-        assert_eq!(p.suggest("hel", 3)[0], "hello");
-        assert_eq!(p.suggest("th", 1), vec!["that"]);
+        assert_eq!(p.suggest("hel", 3)[0], "help");
+        assert!(p.suggest("hel", 5).contains(&"hello".to_string()));
+        assert_eq!(p.suggest("th", 1), vec!["the"]);
     }
 
     #[test]
     fn apostrophes_and_case() {
         let p = predictor();
         assert_eq!(p.suggest("dont", 1), vec!["don't"]);
-        assert_eq!(p.suggest("Hel", 1), vec!["Hello"]);
-        assert_eq!(p.suggest("HEL", 1), vec!["HELLO"]);
+        assert_eq!(p.suggest("Hel", 1), vec!["Help"]);
+        assert_eq!(p.suggest("HEL", 1), vec!["HELP"]);
         assert_eq!(p.suggest("im", 1), vec!["I'm"]);
     }
 
@@ -197,22 +198,20 @@ mod tests {
     fn learning_boosts() {
         let mut p = predictor();
         let before = p.suggest("hel", 1);
-        assert_eq!(before, vec!["hello"]);
+        assert_eq!(before, vec!["help"]);
         for _ in 0..3 {
-            p.learn("helping");
+            p.learn("hello");
         }
-        assert_eq!(p.suggest("hel", 1), vec!["helping"]);
+        assert_eq!(p.suggest("hel", 1), vec!["hello"]);
         p.learn("xqzzyv"); // not a dictionary word: never stored
         assert!(!p.learned.contains_key("xqzzyv"));
     }
 
     #[test]
-    fn only_suggestions_that_save_two_clicks() {
+    fn suggestions_must_save_a_click() {
         let p = predictor();
-        // "help" after "hel" saves one click ("p", space) over typing it.
-        assert!(!p.suggest("hel", 5).contains(&"help".to_string()));
-        assert!(!p.suggest("th", 5).contains(&"the".to_string()));
-        // Corrections still show: typing them by hand needs Backspace too.
+        assert!(p.suggest("hel", 5).contains(&"help".to_string()));
+        assert!(!p.suggest("hello", 5).contains(&"hello".to_string()));
         assert_eq!(p.suggest("dont", 5), vec!["don't"]);
         assert_eq!(clicks_saved("hel", "help"), 1);
         assert_eq!(clicks_saved("hel", "hello"), 2);
@@ -239,12 +238,13 @@ mod tests {
         let empty = vec![None; 5];
         let first = p.arrange("hel", &empty);
         let next = p.arrange("help", &first);
-        for (a, b) in first.iter().zip(&next) {
-            if let (Some(a), Some(b)) = (a, b)
-                && b.starts_with("help")
-                && a.starts_with("help")
+        // Every word shown for "hel" that is still a suggestion for "help"
+        // is in the same slot.
+        for (i, word) in first.iter().enumerate() {
+            if let Some(word) = word
+                && next.contains(&Some(word.clone()))
             {
-                assert_eq!(a, b, "a word that is still suggested moved");
+                assert_eq!(next[i].as_ref(), Some(word), "{word} moved");
             }
         }
         assert!(next.iter().flatten().all(|w| w.starts_with("help")));

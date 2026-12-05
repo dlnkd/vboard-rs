@@ -1,5 +1,5 @@
 //! Key grid, 15 units wide: an optional function row, then ANSI-based rows
-//! laid out for one pointer (no right Shift, Ctrl or Super; Up above Down).
+//! laid out for one pointer (no right Ctrl or Super; Up above Down, right Shift beside Up).
 //! The ISO key left of Z appears when the layout needs it (`< > |` on German,
 //! French), and right Alt when the layout uses it as AltGr.
 
@@ -15,8 +15,8 @@ pub enum Kind {
     Modifier(&'static str),
     /// Local Caps Lock (affects labels and typed text).
     Caps,
-    /// Empty space: not drawn, not clickable.
-    Gap,
+    /// The resize grip, in the bottom-right corner.
+    Resize,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -95,14 +95,11 @@ pub const SUGGESTION_SLOTS: usize = 5;
 /// Space between neighbouring keys, in logical pixels.
 const KEY_GAP: f32 = 4.0;
 
-/// The top strip, left to right, in key units (`None` is empty space). Hide
-/// has space on both sides, so a near miss on a suggestion or the move grip
-/// doesn't hide the keyboard. Resize sits at the top-right corner, the corner
-/// it moves.
-fn strip() -> Vec<(Option<Target>, f32)> {
-    let mut items = vec![(Some(Target::Esc), 1.25)];
-    items.extend((0..SUGGESTION_SLOTS).map(|i| (Some(Target::Suggestion(i)), 10.25 / SUGGESTION_SLOTS as f32)));
-    items.extend([(None, 0.5), (Some(Target::Hide), 0.75), (None, 0.5), (Some(Target::Move), 1.0), (Some(Target::Resize), 0.75)]);
+/// The top strip, left to right, in key units. Hide is in the top-right corner.
+fn strip() -> Vec<(Target, f32)> {
+    let mut items = vec![(Target::Esc, 1.25)];
+    items.extend((0..SUGGESTION_SLOTS).map(|i| (Target::Suggestion(i), 12.0 / SUGGESTION_SLOTS as f32)));
+    items.extend([(Target::Move, 1.0), (Target::Hide, 0.75)]);
     items
 }
 
@@ -116,9 +113,7 @@ pub fn targets(width: f32, height: f32, function_row: bool, rows: &[Vec<Key>; RO
 
     let (mut x, strip_h) = (PAD, row_unit * STRIP_WEIGHT);
     for (target, width) in strip() {
-        if let Some(target) = target {
-            out.push((inset(x, PAD, unit * width, strip_h), target));
-        }
+        out.push((inset(x, PAD, unit * width, strip_h), target));
         x += unit * width;
     }
 
@@ -127,8 +122,9 @@ pub fn targets(width: f32, height: f32, function_row: bool, rows: &[Vec<Key>; RO
         let h = row_unit * ROW_WEIGHTS[r];
         let mut x = PAD;
         for (i, key) in row.iter().enumerate() {
-            if key.kind != Kind::Gap {
-                out.push((inset(x, y, unit * key.width, h), Target::Key(r, i)));
+            match key.kind {
+                Kind::Resize => out.push((inset(x, y, unit * key.width, h), Target::Resize)),
+                _ => out.push((inset(x, y, unit * key.width, h), Target::Key(r, i))),
             }
             x += unit * key.width;
         }
@@ -137,7 +133,7 @@ pub fn targets(width: f32, height: f32, function_row: bool, rows: &[Vec<Key>; RO
     out
 }
 
-/// Panel size for a resize drag that puts the top-right corner at `target`
+/// Panel size for a resize drag that puts the bottom-right corner at `target`
 /// (width, height), clamped to `min` and `max`. Unless `free`, keeps square
 /// keys.
 pub fn resize(target: (f32, f32), free: bool, function_row: bool, min: (f32, f32), max: (f32, f32)) -> (u32, u32) {
@@ -183,9 +179,6 @@ const fn ch(code: u16) -> Key {
 const fn sp(code: u16, width: f32, label: &'static str) -> Key {
     Key { code, width, kind: Kind::Special(label) }
 }
-const fn gap(width: f32) -> Key {
-    Key { code: 0, width, kind: Kind::Gap }
-}
 const fn md(code: u16, width: f32, label: &'static str) -> Key {
     Key { code, width, kind: Kind::Modifier(label) }
 }
@@ -193,6 +186,9 @@ const fn md(code: u16, width: f32, label: &'static str) -> Key {
 /// The key rows; `iso` adds the key left of Z, taking width from left Shift,
 /// and `altgr` adds right Alt, taking width from Space. One pointer types
 /// everything, so there is no right Ctrl or Super; their width goes to Space.
+/// Right Shift fills the space right of ↑.
+/// The resize grip takes the bottom-right corner, so the arrows sit one grip
+/// width further left.
 pub fn rows(iso: bool, altgr: bool) -> [Vec<Key>; ROWS] {
     let shift_l: &[Key] = if iso { &[md(MOD_SHIFT_L, 1.25, "Shift"), ch(KEY_102ND)] } else { &[md(MOD_SHIFT_L, 2.25, "Shift")] };
     [
@@ -230,22 +226,22 @@ pub fn rows(iso: bool, altgr: bool) -> [Vec<Key>; ROWS] {
             .chain([30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40].into_iter().map(ch))
             .chain([sp(KEY_ENTER, 2.25, "Enter")])
             .collect(),
-        // Shift (ISO key) Z X C V B N M , . /  ↑ (above ↓)
+        // Shift (ISO key) Z X C V B N M , . /  ↑ (above ↓)  Shift
         shift_l
             .iter()
             .copied()
             .chain([44, 45, 46, 47, 48, 49, 50, 51, 52, 53].into_iter().map(ch))
-            .chain([gap(0.75), sp(103, 1.0, "↑"), gap(1.0)])
+            .chain([sp(103, 1.0, "↑"), md(MOD_SHIFT_R, 1.75, "Shift")])
             .collect(),
         [
             md(MOD_CTRL_L, 1.25, "Ctrl"),
             md(MOD_SUPER_L, 1.25, "Super"),
             md(MOD_ALT_L, 1.25, "Alt"),
-            Key { code: KEY_SPACE, width: if altgr { 7.25 } else { 8.25 }, kind: Kind::Space },
+            Key { code: KEY_SPACE, width: if altgr { 6.5 } else { 7.5 }, kind: Kind::Space },
         ]
         .into_iter()
         .chain(altgr.then(|| md(MOD_ALT_R, 1.0, "AltGr")))
-        .chain([sp(105, 1.0, "←"), sp(108, 1.0, "↓"), sp(106, 1.0, "→")])
+        .chain([sp(105, 1.0, "←"), sp(108, 1.0, "↓"), sp(106, 1.0, "→"), Key { code: 0, width: 0.75, kind: Kind::Resize }])
         .collect(),
     ]
 }
@@ -253,7 +249,7 @@ pub fn rows(iso: bool, altgr: bool) -> [Vec<Key>; ROWS] {
 /// Codes of the main-block keys every keyboard has (used to prefer them when
 /// several keys could type a character).
 pub fn common_codes() -> Vec<u16> {
-    rows(false, false).iter().skip(1).flatten().filter(|k| k.kind != Kind::Gap).map(|k| k.code).collect()
+    rows(false, false).iter().skip(1).flatten().filter(|k| k.kind != Kind::Resize).map(|k| k.code).collect()
 }
 
 #[cfg(test)]
@@ -331,7 +327,7 @@ mod tests {
     }
 
     #[test]
-    fn targets_dont_overlap_and_resize_is_top_right() {
+    fn targets_dont_overlap_and_grips_are_in_corners() {
         use super::Target;
         for function_row in [false, true] {
             let (w, h) = (1000.0, super::proportional_height(1000.0, function_row));
@@ -342,16 +338,13 @@ mod tests {
                     assert!(!overlap, "{a:?} overlaps {b:?}");
                 }
             }
-            let resize = t.iter().find(|(_, t)| *t == Target::Resize).unwrap().0;
-            let rightmost = t.iter().map(|(r, _)| r.x + r.w).fold(0.0, f32::max);
-            assert!((resize.x + resize.w - rightmost).abs() < 1e-2);
-            assert!(t.iter().all(|(r, _)| r.y >= resize.y));
-            // Hide doesn't touch Move or the last suggestion.
             let find = |target| t.iter().find(|(_, x)| *x == target).unwrap().0;
-            let hide = find(Target::Hide);
-            assert!(find(Target::Move).x - (hide.x + hide.w) > 20.0);
-            let last = find(Target::Suggestion(super::SUGGESTION_SLOTS - 1));
-            assert!(hide.x - (last.x + last.w) > 20.0);
+            let rightmost = t.iter().map(|(r, _)| r.x + r.w).fold(0.0, f32::max);
+            let bottom = t.iter().map(|(r, _)| r.y + r.h).fold(0.0, f32::max);
+            // Resize in the bottom-right corner, Hide in the top-right.
+            let (resize, hide) = (find(Target::Resize), find(Target::Hide));
+            assert!((resize.x + resize.w - rightmost).abs() < 1e-2 && (resize.y + resize.h - bottom).abs() < 1e-2);
+            assert!((hide.x + hide.w - rightmost).abs() < 1e-2 && t.iter().all(|(r, _)| r.y >= hide.y));
         }
     }
 

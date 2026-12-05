@@ -76,18 +76,10 @@ enum Drag {
     /// (tablets, touchscreens, VM pointers): `grab` is where the handle was
     /// taken, surface-local.
     MoveAbsolute { grab: (f64, f64) },
-    /// Moves the top-right corner, where the grip is; the bottom-left corner
-    /// stays at (x, `bottom`). Keeps square keys unless `free`.
-    Resize { start_size: (u32, u32), bottom: i32, free: bool, grab: Grab },
-}
-
-/// How a resize follows the pointer.
-enum Grab {
-    /// Summed relative pointer deltas (a mouse).
-    Relative { offset: (f64, f64) },
-    /// Absolute positions (tablets, touchscreens, VM pointers): where the
-    /// pointer was relative to the top-right corner when it took the grip.
-    Absolute { from_corner: (f64, f64) },
+    /// Moves the bottom-right corner, where the grip is. The top-left corner
+    /// stays put, so surface-local positions stay valid. Keeps square keys
+    /// unless `free`.
+    Resize { start_local: (f64, f64), start_size: (u32, u32), free: bool },
 }
 
 struct Palette {
@@ -717,7 +709,7 @@ impl App {
         if let Some(device) = &self.cursor_device {
             let shape = match target {
                 Some(Target::Move) => Shape::Move,
-                Some(Target::Resize) => Shape::NeswResize,
+                Some(Target::Resize) => Shape::NwseResize,
                 _ => Shape::Default,
             };
             device.set_shape(self.pointer_serial, shape);
@@ -890,7 +882,7 @@ impl App {
                 Target::Key(r, i) => {
                     let key = self.rows[r][i];
                     match key.kind {
-                        Kind::Gap => continue,
+                        Kind::Resize => continue,
                         Kind::Char => {
                             let label = self
                                 .keymap
@@ -998,13 +990,13 @@ impl App {
                 }
             }
             "@resize" => {
-                // Two-headed diagonal arrow (bottom-left to top-right), matching
+                // Two-headed diagonal arrow (top-left to bottom-right), matching
                 // the resize cursor and the corner the grip moves.
                 let s = std::f32::consts::FRAC_1_SQRT_2;
                 let (head_len, head_half) = (r * 0.75, r * 0.45);
                 for sign in [-1.0f32, 1.0] {
-                    let (dx, dy) = (sign * s, -sign * s); // direction toward this tip
-                    let tip = (cx + sign * r, cy - sign * r);
+                    let (dx, dy) = (sign * s, sign * s); // direction toward this tip
+                    let tip = (cx + sign * r, cy + sign * r);
                     let base = (tip.0 - dx * head_len, tip.1 - dy * head_len);
                     let (px, py) = (-dy, dx); // perpendicular
                     self.renderer.fill_polygon(
@@ -1014,7 +1006,7 @@ impl App {
                     );
                 }
                 let inset = head_len * s * 0.9;
-                self.renderer.line(pixmap, (cx - r + inset, cy + r - inset), (cx + r - inset, cy - r + inset), 1.6 * f, dim);
+                self.renderer.line(pixmap, (cx - r + inset, cy - r + inset), (cx + r - inset, cy + r - inset), 1.6 * f, dim);
             }
             _ => return false,
         }
@@ -1054,16 +1046,10 @@ impl App {
             Target::Resize => {
                 // Free resize with a right-drag. On-screen modifiers are for typing
                 // and don't change what the grip does.
-                let grab = if self.pointer_is_mouse() {
-                    Grab::Relative { offset: (0.0, 0.0) }
-                } else {
-                    Grab::Absolute { from_corner: (self.config.width as f64 - self.pointer_pos.0, self.pointer_pos.1) }
-                };
                 self.drag = Some(Drag::Resize {
+                    start_local: self.pointer_pos,
                     start_size: (self.config.width, self.config.height),
-                    bottom: self.config.y + self.config.height as i32,
                     free: button == BTN_RIGHT,
-                    grab,
                 });
             }
             Target::Hide if button == BTN_LEFT => {
@@ -1084,16 +1070,12 @@ impl App {
     }
 
     fn on_motion(&mut self) {
-        if let Some(Drag::Resize { grab: Grab::Absolute { from_corner }, .. }) = self.drag.as_ref() {
-            // Positions are relative to the surface as KWin last placed it, so
-            // only trust them once the last resize is confirmed.
-            if !self.move_sync_pending {
-                let (fx, fy) = *from_corner;
-                let (px, py) = self.pointer_pos;
-                // Where the pointer puts the top-right corner, surface-local.
-                let (right, top) = (px + fx, py - fy);
-                self.resize_to((right as f32, self.config.height as f32 - top as f32));
-            }
+        if let Some(&Drag::Resize { start_local, start_size, free }) = self.drag.as_ref() {
+            let target = (
+                start_size.0 as f32 + (self.pointer_pos.0 - start_local.0) as f32,
+                start_size.1 as f32 + (self.pointer_pos.1 - start_local.1) as f32,
+            );
+            self.resize_to(target, free);
             return;
         }
         if let Some(&Drag::MoveAbsolute { grab }) = self.drag.as_ref() {
@@ -1122,22 +1104,12 @@ impl App {
 
     fn on_relative_motion(&mut self, delta: (f64, f64)) {
         self.last_relative = Some(Instant::now());
-        match self.drag.as_mut() {
-            Some(Drag::Move { offset, start_margin }) => {
-                offset.0 += delta.0;
-                offset.1 += delta.1;
-                let x = start_margin.0 + offset.0.round() as i32;
-                let y = start_margin.1 + offset.1.round() as i32;
-                self.set_position(x, y);
-            }
-            Some(Drag::Resize { start_size, grab: Grab::Relative { offset }, .. }) => {
-                offset.0 += delta.0;
-                offset.1 += delta.1;
-                let target = (start_size.0 as f32 + offset.0 as f32, start_size.1 as f32 - offset.1 as f32);
-                self.resize_to(target);
-            }
-            _ => {}
-        }
+        let Some(Drag::Move { offset, start_margin }) = self.drag.as_mut() else { return };
+        offset.0 += delta.0;
+        offset.1 += delta.1;
+        let x = start_margin.0 + offset.0.round() as i32;
+        let y = start_margin.1 + offset.1.round() as i32;
+        self.set_position(x, y);
     }
 
     /// A recent relative motion means the pointer is a mouse.
@@ -1145,13 +1117,12 @@ impl App {
         self.last_relative.is_some_and(|t| t.elapsed() < Duration::from_millis(500))
     }
 
-    /// During a resize drag: ask for the size that puts the top-right corner
-    /// at `target` (width, height). The margin follows in `configure`, with the
-    /// new size, so the bottom edge doesn't jump.
-    fn resize_to(&mut self, target: (f32, f32)) {
-        let Some(&Drag::Resize { bottom, free, .. }) = self.drag.as_ref() else { return };
-        let max_w = self.output_size().map_or(MAX_SIDE as i32, |(ow, _)| ow - self.config.x);
-        let max = (max_w.min(MAX_SIDE as i32) as f32, bottom.min(MAX_SIDE as i32) as f32);
+    /// During a resize drag: ask for the size that puts the bottom-right
+    /// corner at `target` (width, height), kept on the output.
+    fn resize_to(&mut self, target: (f32, f32), free: bool) {
+        let (ow, oh) = self.output_size().unwrap_or((MAX_SIDE as i32, MAX_SIDE as i32));
+        let room = |output: i32, at: i32| (output - at).min(MAX_SIDE as i32) as f32;
+        let max = (room(ow, self.config.x), room(oh, self.config.y));
         let min = (MIN_W as f32, MIN_H as f32);
         let (w, h) = layout::resize(target, free, self.config.function_row, min, max);
         if (w, h) != (self.config.width, self.config.height)
@@ -1246,21 +1217,6 @@ impl LayerShellHandler for App {
         }
         if configure.new_size.1 > 0 {
             self.config.height = configure.new_size.1;
-        }
-        if let Some(&Drag::Resize { bottom, .. }) = self.drag.as_ref()
-            && let Some(layer) = &self.layer
-        {
-            // The top edge moved: keep the bottom edge where it was. The margin
-            // is applied by the commit that attaches the new-size buffer.
-            self.config.y = (bottom - self.config.height as i32).max(0);
-            layer.set_margin(self.config.y, 0, 0, self.config.x);
-            self.configured = true;
-            self.frame_pending = false;
-            self.draw();
-            // Pointer positions are stale until KWin has applied it.
-            self.conn.display().sync(&self.qh, MoveSync);
-            self.move_sync_pending = true;
-            return;
         }
         if !self.configured {
             self.schedule_offscreen_check();

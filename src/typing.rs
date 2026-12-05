@@ -82,7 +82,7 @@ impl Typing {
     pub fn key(&mut self, key: Key, shifted_click: bool, now: Instant, keymap: Option<&mut SystemKeymap>) -> Vec<Output> {
         let mut out = Vec::new();
         match key.kind {
-            Kind::Gap => return out,
+            Kind::Resize => return out,
             Kind::Modifier(_) => {
                 self.mods.tap(key.code, now, self.double_tap);
                 return out;
@@ -153,7 +153,7 @@ impl Typing {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::layout::{KEY_BACKSPACE, KEY_ENTER, KEY_SPACE, MOD_ALT_R, MOD_CTRL_L, MOD_SHIFT_L};
+    use crate::layout::{KEY_BACKSPACE, KEY_ENTER, KEY_SPACE, MOD_ALT_R, MOD_CTRL_L, MOD_SHIFT_L, MOD_SHIFT_R};
 
     const KEY_A: u16 = 30;
     const KEY_C: u16 = 46;
@@ -259,6 +259,15 @@ mod tests {
         assert_eq!(t.type_keys(&[KEY_H, KEY_I, KEY_1]), "HI!");
         t.click(MOD_SHIFT_L);
         assert_eq!(t.type_keys(&[KEY_H]), "h");
+    }
+
+    #[test]
+    fn right_shift_works_like_left() {
+        let mut t = Test::new("us");
+        t.click(MOD_SHIFT_R);
+        assert_eq!(t.type_keys(&[KEY_H, KEY_I]), "Hi");
+        t.double_tap(MOD_SHIFT_R);
+        assert_eq!(t.type_keys(&[KEY_H, KEY_1]), "H!");
     }
 
     #[test]

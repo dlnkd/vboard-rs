@@ -11,8 +11,8 @@ It was inspired by [vboard](https://github.com/archisman-panigrahi/vboard) but i
   - When a text field is focused, text goes through KWin's **input method** (`zwp_input_method_v1`), so any character can be typed regardless of keyboard layout.
   - Shortcuts (Ctrl/Alt/Super + key), Enter, Backspace, Tab, Esc and the arrow keys go through **uinput**. So does everything in apps without text-input support, such as games and XWayland apps.
 - **Follows your system layout.** Key labels come from the live XKB keymap, and switching layouts in KDE updates them. Dead keys and AltGr work. Layouts that need the ISO key left of Z (`< >` on German and French) get it, and layouts that use right Alt as AltGr get an AltGr key.
-- **Laid out for one pointer.** No right Shift, Ctrl or Super (one pointer never needs a second copy), so the space bar is wide and ↑ sits right above ↓.
-- **Word suggestions** ranked by frequency, which learn from what you type. A word is suggested only if clicking it saves at least two clicks over typing the rest of it, and a word stays in the same slot while you keep typing. Only dictionary words are remembered, and nothing is learned in password fields.
+- **Laid out for one pointer.** No right Ctrl or Super (one pointer never needs a second copy), so the space bar is wide. ↑ sits right above ↓, with right Shift beside it. The resize grip takes the bottom-right corner and × the top-right.
+- **Word suggestions** ranked by frequency, which learn from what you type. A word stays in the same slot while you keep typing. Only dictionary words are remembered, and nothing is learned in password fields.
 - A tray icon (show/hide, settings, About), plus `--toggle`, `--show`, `--hide` and `--quit` for keyboard shortcuts.
 
 ## Using it
@@ -24,9 +24,9 @@ It was inspired by [vboard](https://github.com/archisman-panigrahi/vboard) but i
 | Modifiers | Tap Shift/Ctrl/Alt/Super once: applies to the next key only (tap again to cancel) |
 | Lock a modifier | Double-tap it (within KDE's double-click interval): stays on, shown with a bright ring, until tapped again |
 | Accept a suggestion | Click it; the word is completed and a space added |
-| Move | Drag the dotted grip (top right, next to the resize grip) |
-| Resize | Drag the arrow grip in the top-right corner: that corner moves and the bottom-left corner stays put. Keeps keyboard proportions (square keys); for free resizing, right-drag the grip |
-| Hide | `×`, the tray icon, or `vboard-rs --toggle` |
+| Move | Drag the dotted grip (top right) |
+| Resize | Drag the arrow grip in the bottom-right corner; the top-left corner stays put. Keeps keyboard proportions (square keys); for free resizing, right-drag the grip |
+| Hide | `×` (top-right corner), the tray icon, or `vboard-rs --toggle` |
 | Use another monitor | It opens on the monitor the pointer is on and can't be dragged across. Hide it, move the pointer to the other monitor, and show it again |
 | Theme | **Theme** in the tray menu: Dark (default), Light, or Follow system (switches live with KDE's light/dark setting) |
 | Function row (F1–F12, Home, End, Del) | Off by default. Toggle **Function row** in the tray menu; the other rows make room for it |
