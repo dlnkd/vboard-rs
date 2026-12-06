@@ -20,10 +20,9 @@ It was inspired by [vboard](https://github.com/archisman-panigrahi/vboard) but i
 | Action | How |
 |---|---|
 | Type a key | Left-click |
-| Shifted character | Right-click a key, or tap Shift first |
-| Modifiers | Tap Shift/Ctrl/Alt once: applies to the next key only (tap again to cancel) |
-| Super | Click it to open the launcher, like the physical key. Double-click it to lock it (the launcher opens and closes again). For a shortcut, right-click Super, then click the key |
-| Lock a modifier | Double-tap it (within KDE's double-click interval): stays on, shown with a bright ring, until tapped again |
+| Shifted character | Right-click a key, or long-press Shift first |
+| Modifiers (Shift, Ctrl, Alt, AltGr, Super) | All work the same way. **Long-press** (half a second) to arm one for the next key only, e.g. long-press Super, then click E for Super+E. **Long-press again** to lock it: it stays on, shown with a bright ring. A third long press, or a click, turns it off |
+| Click a modifier | Sends that key on its own, like tapping the physical key: clicking Super opens the launcher. If the modifier is armed or locked, a click turns it off instead |
 | Accept a suggestion | Click it; the word is completed and a space added |
 | Move | Drag the dotted grip (top right) or any empty space (the border and the gaps between keys), or middle-drag anywhere |
 | Resize | Drag the arrow grip in the bottom-right corner; the top-left corner stays put. Keeps keyboard proportions (square keys); for free resizing, right-drag the grip |
@@ -80,7 +79,7 @@ Your settings (`~/.config/vboard-rs`) and learned words (`~/.local/share/vboard-
 | `src/typing.rs` | What a click types: modifiers, Caps, the word being typed, accepted suggestions, what gets learned. No Wayland, so it's tested directly |
 | `src/keymap.rs` | Live XKB keymap: labels, character → keystrokes, dead-key composition, whether the layout needs the ISO key |
 | `src/layout.rs` | Key grid: optional function row plus rows laid out for one pointer, with the ISO and AltGr keys when needed; 15 units wide. Also where every key, suggestion and grip sits on the panel, and resize sizes |
-| `src/modifiers.rs` | One-shot and double-tap-locked modifiers |
+| `src/modifiers.rs` | One-shot and locked modifiers (cycled by long press) |
 | `src/predict.rs` | Frequency-ranked suggestions and learning |
 | `src/render.rs` | Rounded rectangles, icons, glyph cache |
 | `src/uinput.rs` | Virtual keyboard device |

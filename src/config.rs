@@ -57,26 +57,6 @@ impl Default for Config {
     }
 }
 
-/// KDE's double-click interval ([KDE] DoubleClickInterval in kdeglobals), 400 ms by default.
-pub fn double_click_interval() -> std::time::Duration {
-    let ms = fs::read_to_string(config_dir().parent().unwrap_or(&config_dir()).join("kdeglobals"))
-        .ok()
-        .and_then(|text| {
-            let mut in_kde = false;
-            text.lines().find_map(|line| {
-                let line = line.trim();
-                if line.starts_with('[') {
-                    in_kde = line == "[KDE]";
-                    return None;
-                }
-                let (key, value) = line.split_once('=')?;
-                (in_kde && key.trim() == "DoubleClickInterval").then(|| value.trim().parse::<u64>().ok()).flatten()
-            })
-        })
-        .unwrap_or(400);
-    std::time::Duration::from_millis(ms.clamp(150, 1500))
-}
-
 pub fn config_dir() -> PathBuf {
     std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)

@@ -65,6 +65,8 @@ const BTN_RIGHT: u32 = 0x111;
 const BTN_MIDDLE: u32 = 0x112;
 const REPEAT_DELAY: Duration = Duration::from_millis(400);
 const REPEAT_INTERVAL: Duration = Duration::from_millis(100);
+/// Holding a modifier this long arms it (or locks it, or turns it off).
+const LONG_PRESS: Duration = Duration::from_millis(500);
 const MIN_W: u32 = 420;
 const MIN_H: u32 = 170;
 /// Upper bound for a saved size, before any output is known to fit it to.
@@ -172,6 +174,8 @@ pub struct App {
     pressed: Option<Target>,
     drag: Option<Drag>,
     repeat: Option<RegistrationToken>,
+    /// A modifier being held: released before `LONG_PRESS` it's a click.
+    hold: Option<(RegistrationToken, usize, usize)>,
 
     keymap: Option<SystemKeymap>,
     group: u32,
@@ -400,11 +404,12 @@ pub fn run(mode: Mode) -> bool {
         pressed: None,
         drag: None,
         repeat: None,
+        hold: None,
         keymap: None,
         group: 0,
         sink: Sink::new(if keyboard { Uinput::new() } else { Uinput::disabled() }),
         rows: layout::rows(false, false),
-        typing: Typing::new(crate::config::double_click_interval()),
+        typing: Typing::new(),
         predictor,
         suggestions: vec![None; SUGGESTION_SLOTS],
         config,
@@ -671,10 +676,27 @@ impl App {
         self.send(out);
     }
 
-    fn perform_key(&mut self, row: usize, index: usize, shifted_click: bool) {
+    fn perform_key(&mut self, row: usize, index: usize, right_click: bool) {
         let key = self.rows[row][index];
-        let out = self.typing.key(key, shifted_click, Instant::now(), self.keymap.as_mut());
+        let out = self.typing.key(key, right_click, self.keymap.as_mut());
         self.send(out);
+    }
+
+    /// A modifier was pressed: a long press if still held after `LONG_PRESS`,
+    /// otherwise a click when released (see `on_release`).
+    fn start_hold(&mut self, row: usize, index: usize) {
+        self.stop_repeat();
+        let timer = Timer::from_duration(LONG_PRESS);
+        let token = self.loop_handle.insert_source(timer, move |_, _, app: &mut App| {
+            app.hold = None;
+            let code = app.rows[row][index].code;
+            app.typing.long_press(code);
+            app.dirty = true;
+            TimeoutAction::Drop
+        });
+        if let Ok(token) = token {
+            self.hold = Some((token, row, index));
+        }
     }
 
     fn start_repeat(&mut self, row: usize, index: usize) {
@@ -689,8 +711,12 @@ impl App {
             .ok();
     }
 
+    /// Stop key repeat, and drop a modifier hold without acting on it.
     fn stop_repeat(&mut self) {
         if let Some(token) = self.repeat.take() {
+            self.loop_handle.remove(token);
+        }
+        if let Some((token, ..)) = self.hold.take() {
             self.loop_handle.remove(token);
         }
     }
@@ -880,6 +906,9 @@ impl App {
             let mut text_color = p.text;
             let mut small = false;
             let mut locked_outline = false;
+            // An armed or locked modifier keeps its colour while held or
+            // hovered, so a long press shows its result at once.
+            let mut keep_fill = false;
             let (mut fill, label): (Rgba, String) = match target {
                 Target::Key(r, i) => {
                     let key = self.rows[r][i];
@@ -907,6 +936,7 @@ impl App {
                             small = true;
                             locked_outline = self.typing.mods().is_locked(key.code);
                             let active = self.typing.mods().is_active(key.code);
+                            keep_fill = active;
                             if active {
                                 text_color = p.on_accent;
                             }
@@ -944,9 +974,9 @@ impl App {
                 }
             };
             let empty_suggestion = matches!(target, Target::Suggestion(_)) && label.is_empty();
-            if pressed {
+            if pressed && !keep_fill {
                 fill = p.key_pressed;
-            } else if hovered && !empty_suggestion {
+            } else if hovered && !empty_suggestion && !keep_fill {
                 fill = p.key_hover;
             }
             self.renderer.fill_round_rect(&mut pixmap, x, y, w, h, 6.0 * f, fill);
@@ -1035,10 +1065,16 @@ impl App {
         match target {
             Target::Key(r, i) => {
                 let right = button == BTN_RIGHT;
-                let key = self.rows[r][i];
-                let kind = key.kind;
-                // Right-click means Shift on a character, and arming on Super.
-                if right && !(kind == Kind::Char || key.code == layout::MOD_SUPER_L) {
+                let kind = self.rows[r][i].kind;
+                // A modifier acts on release (a click) or once held (a long press).
+                if matches!(kind, Kind::Modifier(_)) {
+                    if !right {
+                        self.start_hold(r, i);
+                    }
+                    return;
+                }
+                // Right-click means Shift on a character.
+                if right && kind != Kind::Char {
                     return;
                 }
                 self.perform_key(r, i, right);
@@ -1048,7 +1084,7 @@ impl App {
             }
             Target::Suggestion(i) if button == BTN_LEFT => self.accept_suggestion(i),
             Target::Esc if button == BTN_LEFT => {
-                let out = self.typing.key(layout::ESC, false, Instant::now(), self.keymap.as_mut());
+                let out = self.typing.key(layout::ESC, false, self.keymap.as_mut());
                 self.send(out);
             }
             Target::Move if button == BTN_LEFT => self.start_move(),
@@ -1079,6 +1115,11 @@ impl App {
     }
 
     fn on_release(&mut self) {
+        // A modifier let go before its long press fired: a click.
+        if let Some((token, r, i)) = self.hold.take() {
+            self.loop_handle.remove(token);
+            self.perform_key(r, i, false);
+        }
         self.stop_repeat();
         if self.drag.take().is_some() {
             self.config_dirty = true;
