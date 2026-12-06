@@ -1066,9 +1066,12 @@ impl App {
             Target::Key(r, i) => {
                 let right = button == BTN_RIGHT;
                 let kind = self.rows[r][i].kind;
-                // A modifier acts on release (a click) or once held (a long press).
+                // A modifier acts on release (a click) or once held (a long
+                // press). A right click is a long press without the wait.
                 if matches!(kind, Kind::Modifier(_)) {
-                    if !right {
+                    if right {
+                        self.typing.long_press(self.rows[r][i].code);
+                    } else {
                         self.start_hold(r, i);
                     }
                     return;

@@ -79,7 +79,7 @@ impl Typing {
         out
     }
 
-    /// A long press on a modifier: off -> one key -> locked -> off.
+    /// A long press (or right click) on a modifier: off -> one key -> locked -> off.
     pub fn long_press(&mut self, code: u16) {
         self.mods.cycle(code);
     }
