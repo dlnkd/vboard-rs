@@ -1273,8 +1273,16 @@ impl SeatHandler for App {
             if let Some(pointer) = self.pointer.take() {
                 pointer.release();
             }
-            self.cursor_device = None;
-            self.relative_pointer = None;
+            // Dropping a proxy doesn't destroy it: without these, KWin keeps
+            // sending to the old objects, and after a suspend or VT switch
+            // every relative motion arrives once more (the panel outruns the
+            // cursor when dragged).
+            if let Some(device) = self.cursor_device.take() {
+                device.destroy();
+            }
+            if let Some(relative) = self.relative_pointer.take() {
+                relative.destroy();
+            }
         }
     }
     fn remove_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
