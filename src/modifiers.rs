@@ -52,6 +52,15 @@ impl Modifiers {
         self.locked.contains(&code)
     }
 
+    /// Lock `code` directly (as a double tap would).
+    pub fn lock(&mut self, code: u16) {
+        self.one_shot.retain(|&m| m != code);
+        if !self.locked.contains(&code) {
+            self.locked.push(code);
+        }
+        self.last_tap = None;
+    }
+
     /// After a key press: one-shot modifiers end, locked ones stay.
     pub fn clear_one_shot(&mut self) {
         self.one_shot.clear();

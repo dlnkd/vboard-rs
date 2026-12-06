@@ -1035,8 +1035,10 @@ impl App {
         match target {
             Target::Key(r, i) => {
                 let right = button == BTN_RIGHT;
-                let kind = self.rows[r][i].kind;
-                if right && !matches!(kind, Kind::Char) {
+                let key = self.rows[r][i];
+                let kind = key.kind;
+                // Right-click means Shift on a character, and arming on Super.
+                if right && !(kind == Kind::Char || key.code == layout::MOD_SUPER_L) {
                     return;
                 }
                 self.perform_key(r, i, right);

@@ -30,11 +30,14 @@ pub struct Typing {
     /// A password or other sensitive field: learn nothing.
     pub sensitive: bool,
     double_tap: Duration,
+    /// When Super was last left-clicked on its own (opening the launcher),
+    /// so a quick second click can lock it instead.
+    super_clicked: Option<Instant>,
 }
 
 impl Typing {
     pub fn new(double_tap: Duration) -> Self {
-        Typing { mods: Modifiers::default(), caps: false, word: String::new(), sensitive: false, double_tap }
+        Typing { mods: Modifiers::default(), caps: false, word: String::new(), sensitive: false, double_tap, super_clicked: None }
     }
 
     /// Set the word being typed, for previews (`--render-png`).
@@ -68,6 +71,24 @@ impl Typing {
         self.mods.clear_one_shot();
     }
 
+    /// A left click on Super that isn't armed or locked: send it on its own,
+    /// like tapping the physical key, so KDE opens the launcher right away. A
+    /// second click within the double-click interval sends it again (KDE
+    /// closes the launcher) and locks it.
+    fn super_click(&mut self, now: Instant, last: Option<Instant>) -> Vec<Output> {
+        let code = layout::MOD_SUPER_L;
+        let quick = last.is_some_and(|at| now.duration_since(at) <= self.double_tap);
+        if quick {
+            self.mods.lock(code);
+        } else {
+            self.super_clicked = Some(now);
+        }
+        let held = self.mods.active().into_iter().filter(|&m| m != code).collect();
+        let mut out = vec![Output::Key { code, held }];
+        out.extend(self.end_word(false));
+        out
+    }
+
     /// End the current word, learning it if `learn` and it's worth learning.
     pub fn end_word(&mut self, learn: bool) -> Vec<Output> {
         let word = std::mem::take(&mut self.word);
@@ -81,8 +102,16 @@ impl Typing {
     /// A left click on `key` (`shifted_click` for a right click).
     pub fn key(&mut self, key: Key, shifted_click: bool, now: Instant, keymap: Option<&mut SystemKeymap>) -> Vec<Output> {
         let mut out = Vec::new();
+        // Only a click right after the last Super click counts as its double click.
+        let last_super_click = self.super_clicked.take();
         match key.kind {
             Kind::Resize => return out,
+            // Left-clicking Super opens the launcher (see `super_click`); a
+            // right click arms it for a shortcut, like the other modifiers.
+            // Once armed or locked, a left click acts as on the others.
+            Kind::Modifier(_) if key.code == layout::MOD_SUPER_L && !shifted_click && !self.mods.is_active(key.code) => {
+                out = self.super_click(now, last_super_click);
+            }
             Kind::Modifier(_) => {
                 self.mods.tap(key.code, now, self.double_tap);
                 return out;
@@ -153,7 +182,7 @@ impl Typing {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::layout::{KEY_BACKSPACE, KEY_ENTER, KEY_SPACE, MOD_ALT_R, MOD_CTRL_L, MOD_SHIFT_L, MOD_SHIFT_R};
+    use crate::layout::{KEY_BACKSPACE, KEY_ENTER, KEY_SPACE, MOD_ALT_R, MOD_CTRL_L, MOD_SHIFT_L, MOD_SHIFT_R, MOD_SUPER_L};
 
     const KEY_A: u16 = 30;
     const KEY_C: u16 = 46;
@@ -259,6 +288,58 @@ mod tests {
         assert_eq!(t.type_keys(&[KEY_H, KEY_I, KEY_1]), "HI!");
         t.click(MOD_SHIFT_L);
         assert_eq!(t.type_keys(&[KEY_H]), "h");
+    }
+
+    const SUPER_ALONE: [Output; 1] = [Output::Key { code: MOD_SUPER_L, held: vec![] }];
+
+    #[test]
+    fn super_click_sends_super_alone_at_once() {
+        let mut t = Test::new("us");
+        t.type_keys(&[KEY_H, KEY_I]);
+        assert_eq!(t.click(MOD_SUPER_L), SUPER_ALONE);
+        assert_eq!(t.typing.word(), "");
+        // Nothing stays armed: the next key types normally.
+        assert_eq!(t.click(KEY_E), [text("e")]);
+        // Clicks far apart each open the launcher.
+        assert_eq!(t.click(MOD_SUPER_L), SUPER_ALONE);
+        assert_eq!(t.click(MOD_SUPER_L), SUPER_ALONE);
+    }
+
+    #[test]
+    fn super_double_click_locks_it() {
+        let mut t = Test::new("us");
+        assert_eq!(t.click(MOD_SUPER_L), SUPER_ALONE); // launcher opens
+        t.now += Duration::from_millis(100);
+        let out = t.typing.key(find(MOD_SUPER_L), false, t.now, Some(&mut t.km));
+        assert_eq!(out, SUPER_ALONE); // launcher closes
+        assert!(t.typing.mods().is_locked(MOD_SUPER_L));
+        assert_eq!(t.click(KEY_E), [Output::Key { code: KEY_E, held: vec![MOD_SUPER_L] }]);
+        assert_eq!(t.click(KEY_E), [Output::Key { code: KEY_E, held: vec![MOD_SUPER_L] }]);
+        assert!(t.click(MOD_SUPER_L).is_empty()); // unlock, no launcher
+        assert_eq!(t.click(KEY_E), [text("e")]);
+    }
+
+    #[test]
+    fn a_key_between_super_clicks_is_not_a_double_click() {
+        let mut t = Test::new("us");
+        t.click(MOD_SUPER_L);
+        for code in [KEY_E, MOD_SUPER_L] {
+            t.now += Duration::from_millis(100);
+            t.typing.key(find(code), false, t.now, Some(&mut t.km));
+        }
+        assert!(!t.typing.mods().is_active(MOD_SUPER_L));
+    }
+
+    #[test]
+    fn super_right_click_arms_it_for_a_shortcut() {
+        let mut t = Test::new("us");
+        assert!(t.right_click(MOD_SUPER_L).is_empty());
+        assert_eq!(t.click(KEY_E), [Output::Key { code: KEY_E, held: vec![MOD_SUPER_L] }]);
+        assert_eq!(t.click(KEY_E), [text("e")]);
+        // Armed, a left click cancels it like any modifier.
+        t.right_click(MOD_SUPER_L);
+        assert!(t.click(MOD_SUPER_L).is_empty());
+        assert_eq!(t.click(KEY_E), [text("e")]);
     }
 
     #[test]

@@ -21,7 +21,8 @@ It was inspired by [vboard](https://github.com/archisman-panigrahi/vboard) but i
 |---|---|
 | Type a key | Left-click |
 | Shifted character | Right-click a key, or tap Shift first |
-| Modifiers | Tap Shift/Ctrl/Alt/Super once: applies to the next key only (tap again to cancel) |
+| Modifiers | Tap Shift/Ctrl/Alt once: applies to the next key only (tap again to cancel) |
+| Super | Click it to open the launcher, like the physical key. Double-click it to lock it (the launcher opens and closes again). For a shortcut, right-click Super, then click the key |
 | Lock a modifier | Double-tap it (within KDE's double-click interval): stays on, shown with a bright ring, until tapped again |
 | Accept a suggestion | Click it; the word is completed and a space added |
 | Move | Drag the dotted grip (top right) or any empty space (the border and the gaps between keys), or middle-drag anywhere |
