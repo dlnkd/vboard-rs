@@ -432,7 +432,7 @@ pub fn run(mode: Mode) -> bool {
         // silently wouldn't, and the log is somewhere nobody looks.
         kde::notify(
             "vboard-rs can't use /dev/uinput",
-            "Enter, Backspace, arrows, Tab, Esc and shortcuts won't work. Run: sudo ./install/install.sh --system, then log out and back in.",
+            "Enter, Backspace, arrows, Tab, Esc and shortcuts won't work until you run: sudo ./install/install.sh --system. They start working right after; no need to log out.",
         );
     }
 

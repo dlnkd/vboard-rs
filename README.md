@@ -1,45 +1,67 @@
 # vboard-rs
 
-A small, fast, mouse-driven on-screen keyboard for **KDE Plasma on Wayland**, written in Rust.
-It was inspired by [vboard](https://github.com/archisman-panigrahi/vboard) but is a from-scratch rewrite.
+A small, fast on-screen keyboard for **KDE Plasma on Wayland**, written in Rust.
 
-> **AI disclosure:** all of the code in vboard-rs was written by an AI coding assistant (Claude). I designed it, tested it, and use it every day.
+It is designed to be used with a **mouse**. If you use a touch screen, your feedback is welcome: please [open an issue](../../issues).
+
+It was inspired by [vboard](https://github.com/archisman-panigrahi/vboard), but it is a new program and shares no code with it.
+
+> **AI disclosure:** all of the code in vboard-rs was written by an AI coding assistant (Claude). I designed and tested it.
 
 ![vboard-rs, default dark theme](docs/screenshot.png)
 
-- **About 25 MB of memory, a 3.5 MB binary, and no CPU use while idle.** No GUI toolkit: it talks to Wayland directly and draws with tiny-skia and fontdue.
-- **A floating panel you can place anywhere** (wlr layer-shell). It stays on top and never steals focus, and needs no window rules.
-- **Hybrid output:**
-  - When a text field is focused, text goes through KWin's **input method** (`zwp_input_method_v1`), so any character can be typed regardless of keyboard layout.
-  - Shortcuts (Ctrl/Alt/Super + key), Enter, Backspace, Tab, Esc and the arrow keys go through **uinput**. So does everything in apps without text-input support, such as games and XWayland apps.
-- **Follows your system layout.** Key labels come from the live XKB keymap, and switching layouts in KDE updates them. Dead keys and AltGr work. Layouts that need the ISO key left of Z (`< >` on German and French) get it, and layouts that use right Alt as AltGr get an AltGr key.
-- **Laid out for one pointer.** No right Ctrl or Super (one pointer never needs a second copy), so the space bar is wide. ↑ sits right above ↓, with right Shift beside it. The resize grip takes the bottom-right corner and × the top-right.
-- **Word suggestions** ranked by frequency, which learn from what you type. A word stays in the same slot while you keep typing. Only dictionary words are remembered, and nothing is learned in password fields.
-- A tray icon (show/hide, settings, About), plus `--toggle`, `--show`, `--hide` and `--quit` for keyboard shortcuts.
+## Features
 
-## Using it
+- **Light on resources:** about 25 MB of memory, a 3.5 MB binary, and no CPU use when idle. It uses no GUI toolkit. It talks to Wayland directly and draws with tiny-skia and fontdue.
+- **A floating panel.** You can place it anywhere. It stays on top, never takes focus away from your app, and needs no window rules.
+- **Two ways to send keys:**
+  - When a text field has focus, text goes through KWin's **input method** (`zwp_input_method_v1`). This way it can type any character, whatever your keyboard layout is.
+  - Shortcuts (Ctrl, Alt or Super + a key), Enter, Backspace, Tab, Esc and the arrow keys go through **uinput**. So does all typing in apps that don't support text input, such as games and XWayland apps.
+- **Follows your system layout.** Key labels come from your current XKB keymap, and they change when you switch layouts in KDE. Dead keys and AltGr work. Layouts that need the extra key left of Z (`< >` on German and French keyboards) get it. Layouts that use right Alt as AltGr get an AltGr key.
+- **Made for one pointer.** With one mouse pointer you never need two copies of a key, so there is no right Ctrl or right Super. This leaves room for a wide space bar. ↑ is directly above ↓, with right Shift next to it. The resize grip is in the bottom-right corner and × is in the top-right corner.
+- **Word suggestions,** ranked by how common the word is. They learn from what you type. A word stays in the same place while you keep typing. Only dictionary words are learned, and nothing is learned in password fields.
+- **A tray icon** (show or hide, settings, About). You can also bind `--toggle`, `--show`, `--hide` and `--quit` to keyboard shortcuts.
 
-| Action | How |
+## How to use it
+
+| To do this | Do this |
 |---|---|
-| Type a key | Left-click |
-| Shifted character | Right-click a key, or arm Shift first |
-| Modifiers (Shift, Ctrl, Alt, AltGr, Super) | All work the same way. **Long-press** (half a second) or **right-click** to arm one for the next key only, e.g. right-click Super, then click E for Super+E. Do it **again** to lock it: it stays on, shown with a bright ring. A third time, or a click, turns it off. The key lights up as soon as it's armed or locked, even while you're still holding it |
-| Click a modifier | Sends that key on its own, like tapping the physical key: clicking Super opens the launcher. If the modifier is armed or locked, a click turns it off instead |
-| Accept a suggestion | Click it; the word is completed and a space added |
-| Move | Drag the dotted grip (top right) or any empty space (the border and the gaps between keys), or middle-drag anywhere |
-| Resize | Drag the arrow grip in the bottom-right corner; the top-left corner stays put. Keeps keyboard proportions (square keys); for free resizing, right-drag the grip |
-| Hide | `×` (top-right corner), the tray icon, or `vboard-rs --toggle` |
-| Use another monitor | It opens on the monitor the pointer is on and can't be dragged across. Hide it, move the pointer to the other monitor, and show it again |
-| Theme | **Theme** in the tray menu: Dark (default), Light, or Follow system (switches live with KDE's light/dark setting) |
-| Function row (F1–F12, Home, End, Del) | Off by default. Toggle **Function row** in the tray menu; the other rows make room for it |
+| Type a key | Left-click it. |
+| Type a shifted character | Right-click the key, or arm Shift first. |
+| Use a modifier (Shift, Ctrl, Alt, AltGr, Super) | All modifiers work the same way. **Long-press** (half a second) or **right-click** it to arm it for the next key only. For example, right-click Super, then click E to send Super+E. Do it **again** to lock it: it stays on and shows a bright ring. Do it a third time, or click it, to turn it off. The key lights up as soon as it is armed or locked, even while you are still holding the button. |
+| Send a modifier on its own | Click it. This works like pressing the real key, so clicking Super opens the launcher. If the modifier is armed or locked, a click turns it off instead. |
+| Accept a suggestion | Click it. The word is completed and a space is added. |
+| Move the keyboard | Drag the dotted grip (top right) or any empty space (the border and the gaps between keys). You can also drag anywhere with the middle mouse button. |
+| Resize the keyboard | Drag the arrow grip in the bottom-right corner. The top-left corner stays in place, and the keys stay square. To resize freely, drag the grip with the right mouse button. |
+| Hide the keyboard | Click `×` (top-right corner), use the tray icon, or run `vboard-rs --toggle`. |
+| Use another monitor | The keyboard opens on the monitor where the pointer is, and you can't drag it to another monitor. Hide it, move the pointer to the other monitor, then show it again. |
+| Change the theme | Open **Theme** in the tray menu: Dark (default), Light, or Follow system. Follow system changes along with KDE's light or dark setting. |
+| Show the function row (F1–F12, Home, End, Del) | It is off by default. Turn on **Function row** in the tray menu. The other rows get smaller to make room. |
 
-Settings are saved in `~/.config/vboard-rs/config` (position, size, opacity, suggestions, function row, theme, and whether it was showing, which it restores at login; it shows on first run).
-Words you've used are saved in `~/.local/share/vboard-rs/learned.txt`.
-If a monitor change leaves the saved position or size off-screen, the keyboard moves (and if needed shrinks) to fit.
+Settings are saved in `~/.config/vboard-rs/config`: position, size, opacity, suggestions, function row, theme, and whether the keyboard was showing. If it was showing when you logged out, it shows again at login. It always shows the first time it runs.
 
-## Building and installing
+Words you have typed are saved in `~/.local/share/vboard-rs/learned.txt`.
 
-Requires a compositor with layer-shell (KWin 6). Building needs Rust 1.89 or newer, a C toolchain, `pkg-config` and the xkbcommon headers:
+If a monitor change puts the saved position or size off the screen, the keyboard moves back onto the screen, and gets smaller if needed.
+
+## Installing
+
+You need KDE Plasma 6 (KWin 6).
+
+### From a release (no Rust needed)
+
+Each [release](../../releases) has an x86_64 tarball with a ready-made binary. Unpack it and run these two commands inside the unpacked folder:
+
+```sh
+sudo ./install/install.sh --system  # once: lets your user use /dev/uinput (udev rule)
+./install/install.sh                # installs to ~/.local and sets vboard-rs as KWin's input method
+```
+
+The binary needs glibc 2.43 or newer, for example Fedora 44, Ubuntu or Kubuntu 26.04, or Arch. On older systems, build from source.
+
+### From source
+
+Building needs Rust 1.89 or newer, a C compiler, `pkg-config` and the xkbcommon headers:
 
 ```sh
 sudo dnf install cargo pkgconf-pkg-config libxkbcommon-devel     # Fedora
@@ -47,61 +69,59 @@ sudo apt install cargo pkg-config libxkbcommon-dev               # Ubuntu / Debi
 sudo pacman -S --needed rust base-devel libxkbcommon            # Arch
 ```
 
-```sh
-./install/install.sh                # build, install to ~/.local, register as KWin's input method
-sudo ./install/install.sh --system  # once: udev rule so your user can use /dev/uinput
-```
+Then run the same two commands from the source folder. `install.sh` builds the program first.
 
-A [release](../../releases) tarball (x86_64) includes a prebuilt binary: unpack it and run the same two commands from inside it. The script uses that binary instead of building, so you don't need Rust. The prebuilt binary needs glibc 2.43 or newer (Fedora 44, Ubuntu/Kubuntu 26.04).
+### What the install does
 
-Without the uinput rule, text still types but Enter, Backspace, Tab, Esc, the arrows and shortcuts don't; vboard-rs shows a notification saying so. If KDE Connect or Steam is installed, your user may already have uinput access and the rule changes nothing.
+`install.sh --system` adds a udev rule that lets your user use `/dev/uinput`. Without it, letters still type, but Enter, Backspace, Tab, Esc, the arrow keys and shortcuts don't, and vboard-rs shows a notification about it. These keys start working as soon as the rule is installed. You don't need to log out. If KDE Connect or Steam is installed, your user may already have access to uinput, and the rule changes nothing.
 
-`install.sh` points KWin's `[Wayland] InputMethod` (in `~/.config/kwinrc`) at `vboard-rs.desktop` and enables the virtual keyboard.
-From then on, KWin starts vboard-rs at login and restarts it if it exits unexpectedly.
-After `vboard-rs --quit` it stays stopped until you log out and back in.
-System Settings → Keyboard → Virtual Keyboard switches between vboard-rs and other on-screen keyboards (choosing vboard-rs there also starts it again).
+`install.sh` sets KWin's `[Wayland] InputMethod` (in `~/.config/kwinrc`) to `vboard-rs.desktop` and turns on the virtual keyboard. After that:
 
-Run `vboard-rs` by hand (without KWin) and it still works, but through uinput only.
+- KWin starts vboard-rs when you log in, and restarts it if it crashes.
+- After `vboard-rs --quit`, it stays closed until you log out and back in.
+- In System Settings → Keyboard → Virtual Keyboard, you can switch between vboard-rs and other on-screen keyboards. Choosing vboard-rs there also starts it again.
+
+You can also start `vboard-rs` by hand, without KWin. It still works, but it sends everything through uinput.
 
 ### Uninstalling
 
 ```sh
-./install/install.sh --uninstall                # stop it, remove it, give KWin's input method back
-sudo ./install/install.sh --system --uninstall  # remove the uinput rule
+./install/install.sh --uninstall                # stops and removes vboard-rs, gives KWin's input method back
+sudo ./install/install.sh --system --uninstall  # removes the uinput rule
 ```
 
-Your settings (`~/.config/vboard-rs`) and learned words (`~/.local/share/vboard-rs/learned.txt`) are kept; delete those two paths to remove everything.
+This keeps your settings (`~/.config/vboard-rs`) and learned words (`~/.local/share/vboard-rs/learned.txt`). Delete those two paths to remove everything.
 
 ## Layout of the code
 
 | File | What it does |
 |---|---|
-| `src/main.rs` | Command-line options, single-instance hand-off, starts the app |
-| `src/app.rs` | Wayland setup, pointer input, moving and resizing, key repeat, drawing; hands what `typing.rs` returns to `sink.rs` |
-| `src/sink.rs` | Where output goes: the input method when a text field is focused, uinput otherwise, including the fallback for clients that silently drop input-method text |
-| `src/typing.rs` | What a click types: modifiers, Caps, the word being typed, accepted suggestions, what gets learned. No Wayland, so it's tested directly |
-| `src/keymap.rs` | Live XKB keymap: labels, character → keystrokes, dead-key composition, whether the layout needs the ISO key |
-| `src/layout.rs` | Key grid: optional function row plus rows laid out for one pointer, with the ISO and AltGr keys when needed; 15 units wide. Also where every key, suggestion and grip sits on the panel, and resize sizes |
-| `src/modifiers.rs` | One-shot and locked modifiers (cycled by long press or right-click) |
-| `src/predict.rs` | Frequency-ranked suggestions and learning |
+| `src/main.rs` | Command-line options; passes commands to an instance that is already running; starts the app |
+| `src/app.rs` | Wayland setup, pointer input, moving and resizing, key repeat, drawing. Passes the output of `typing.rs` to `sink.rs` |
+| `src/sink.rs` | Decides where output goes: the input method when a text field has focus, uinput otherwise. Includes the fallback for apps that drop input-method text without an error |
+| `src/typing.rs` | Decides what a click types: modifiers, Caps Lock, the current word, accepted suggestions, and what gets learned. It has no Wayland code, so it can be tested directly |
+| `src/keymap.rs` | The current XKB keymap: key labels, which keystrokes type a character, dead keys, and whether the layout needs the extra key left of Z |
+| `src/layout.rs` | The key grid: the optional function row and the other rows, with the extra key and AltGr when needed; 15 units wide. Also where each key, suggestion and grip is on the panel, and the sizes for resizing |
+| `src/modifiers.rs` | Armed and locked modifiers (changed by long-press or right-click) |
+| `src/predict.rs` | Word suggestions ranked by frequency, and learning |
 | `src/render.rs` | Rounded rectangles, icons, glyph cache |
-| `src/uinput.rs` | Virtual keyboard device |
-| `src/tray.rs` | Tray icon and menu; About dialog via kdialog |
-| `src/kde.rs` | KDE layout and light/dark tracking, notifications |
-| `src/ipc.rs` | Single-instance socket for `--toggle`, `--show`, `--hide`, `--quit` |
+| `src/uinput.rs` | The virtual keyboard device. If it can't be opened, it tries again when a key needs it |
+| `src/tray.rs` | Tray icon and menu; About dialog (with kdialog) |
+| `src/kde.rs` | Follows KDE's keyboard layout and light or dark setting; sends notifications |
+| `src/ipc.rs` | Socket that makes sure only one copy runs, and handles `--toggle`, `--show`, `--hide`, `--quit` |
 | `src/config.rs` | Settings file |
 | `data/words.txt` | Word list with frequencies, for suggestions |
-| `install/` | `install.sh` (install and register with KWin), the uinput udev rule, `package.sh` (release tarball) |
+| `install/` | `install.sh` (installs and registers with KWin), the uinput udev rule, and `package.sh` (builds the release tarball) |
 
-`vboard-rs --render-png FILE [dark|light] [typed-word]` draws the keyboard with default settings to a PNG; `docs/screenshot.png` is `--render-png docs/screenshot.png dark hel`.
+`vboard-rs --render-png FILE [dark|light] [typed-word]` draws the keyboard with default settings to a PNG file. `docs/screenshot.png` was made with `--render-png docs/screenshot.png dark hel`.
 
-`cargo test` round-trips every character through real XKB layouts: US, US-International, German (with and without dead keys), French, Swedish, Russian, and multi-layout setups, each with Caps Lock on and off. It also checks which layouts get the ISO key, and clicks through `src/typing.rs` on real layouts: Shift and its lock, Caps, Ctrl shortcuts, AltGr, Backspace, dead keys, suggestions, and what gets learned.
+`cargo test` types every character through real XKB layouts and checks the result: US, US-International, German (with and without dead keys), French, Swedish, Russian, and setups with more than one layout, each with Caps Lock on and off. It also checks which layouts get the extra key left of Z. Finally, it simulates clicks through `src/typing.rs` on real layouts: Shift and Shift lock, Caps Lock, Ctrl shortcuts, AltGr, Backspace, dead keys, suggestions, and what gets learned.
 
 ## Credits
 
-- `data/words.txt` comes from [FrequencyWords](https://github.com/hermitdave/FrequencyWords) by Hermit Dave (English 50k list, built from OpenSubtitles), licensed **CC BY-SA 4.0**. It has been filtered against the Hunspell en_US dictionary, and common contractions were added.
+- `data/words.txt` comes from [FrequencyWords](https://github.com/hermitdave/FrequencyWords) by Hermit Dave (the English 50k list, made from OpenSubtitles). It is licensed **CC BY-SA 4.0**. It was filtered against the Hunspell en_US dictionary, and common contractions were added.
 - Inspired by [vboard](https://github.com/archisman-panigrahi/vboard) by mdev588 and Archisman Panigrahi. No code from it is used.
 
 ## License
 
-The code is licensed under the [MIT License](LICENSE). `data/words.txt` stays under its own license, CC BY-SA 4.0 (see Credits).
+The code is licensed under the [MIT License](LICENSE). `data/words.txt` keeps its own license, CC BY-SA 4.0 (see Credits).
