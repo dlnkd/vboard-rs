@@ -28,6 +28,14 @@ pub struct Typing {
     word: String,
     /// A password or other sensitive field: learn nothing.
     pub sensitive: bool,
+    /// The last thing typed was an accepted suggestion and the space after
+    /// it, so punctuation typed next replaces that space ("hello ." -> "hello.").
+    auto_space: bool,
+}
+
+/// Punctuation that goes right after a word, without a space before it.
+fn attaches_to_word(text: &str) -> bool {
+    matches!(text, "." | "," | "!" | "?" | ";" | ":")
 }
 
 impl Typing {
@@ -86,6 +94,7 @@ impl Typing {
 
     /// End the current word, learning it if `learn` and it's worth learning.
     pub fn end_word(&mut self, learn: bool) -> Vec<Output> {
+        self.auto_space = false;
         let word = std::mem::take(&mut self.word);
         if learn && !self.sensitive && word.chars().count() > 1 {
             vec![Output::Learn(word)]
@@ -97,6 +106,8 @@ impl Typing {
     /// A click on `key`; `right_click` shifts a character key. A modifier
     /// gets the same click either way (see `modifier_click`).
     pub fn key(&mut self, key: Key, right_click: bool, keymap: Option<&mut SystemKeymap>) -> Vec<Output> {
+        // Only the very next key can take back the space after a suggestion.
+        let auto_space = std::mem::take(&mut self.auto_space);
         let mut out = Vec::new();
         match key.kind {
             Kind::Resize => return out,
@@ -127,7 +138,11 @@ impl Typing {
                     let shift = right_click || self.shift_active();
                     if let Typed::Text(text) = km.press(key.code, shift, self.caps) {
                         let wordy = text.chars().all(|c| c.is_alphabetic() || c == '\'');
-                        out.push(Output::Text(text.clone()));
+                        if auto_space && attaches_to_word(&text) {
+                            out.push(Output::Replace { delete: " ".into(), text: text.clone() });
+                        } else {
+                            out.push(Output::Text(text.clone()));
+                        }
                         if wordy {
                             self.word.push_str(&text);
                         } else {
@@ -159,6 +174,7 @@ impl Typing {
         }];
         self.word = suggestion.to_string();
         out.extend(self.end_word(true));
+        self.auto_space = true;
         self.clear_mods();
         out
     }
@@ -176,6 +192,12 @@ mod tests {
     const KEY_I: u16 = 23;
     const KEY_Q: u16 = 16;
     const KEY_1: u16 = 2;
+    const KEY_9: u16 = 10;
+    const KEY_MINUS: u16 = 12;
+    const KEY_SEMICOLON: u16 = 39;
+    const KEY_COMMA: u16 = 51;
+    const KEY_DOT: u16 = 52;
+    const KEY_SLASH: u16 = 53;
     /// Left of 1: `^` (dead) on German.
     const KEY_GRAVE: u16 = 41;
 
@@ -442,6 +464,49 @@ mod tests {
         t.typing.word = "dont".into();
         let out = t.typing.accept("don't");
         assert_eq!(out[0], Output::Replace { delete: "dont".into(), text: "don't ".into() });
+    }
+
+    #[test]
+    fn punctuation_after_a_suggestion_takes_the_space() {
+        for (code, shift, mark) in [(KEY_DOT, false, "."), (KEY_COMMA, false, ","), (KEY_1, true, "!"), (KEY_SLASH, true, "?"), (KEY_SEMICOLON, false, ";"), (KEY_SEMICOLON, true, ":")] {
+            let mut t = Test::new("us");
+            t.type_keys(&[KEY_H, KEY_E]);
+            t.typing.accept("hello");
+            let out = if shift { t.right_click(code) } else { t.click(code) };
+            assert_eq!(out, [Output::Replace { delete: " ".into(), text: mark.into() }], "{mark}");
+        }
+    }
+
+    #[test]
+    fn only_the_next_key_takes_the_space() {
+        let mut t = Test::new("us");
+        t.typing.accept("hello");
+        t.click(KEY_A);
+        assert_eq!(t.click(KEY_DOT), [text(".")]);
+        // A second mark after the first one stays as typed: "hello.."
+        t.typing.accept("hello");
+        t.click(KEY_DOT);
+        assert_eq!(t.click(KEY_DOT), [text(".")]);
+    }
+
+    #[test]
+    fn other_characters_keep_the_space() {
+        let mut t = Test::new("us");
+        t.typing.accept("hello");
+        assert_eq!(t.right_click(KEY_9), [text("(")]);
+        t.typing.accept("hello");
+        assert_eq!(t.click(KEY_MINUS), [text("-")]);
+    }
+
+    #[test]
+    fn a_reset_or_backspace_cancels_taking_the_space() {
+        let mut t = Test::new("us");
+        t.typing.accept("hello");
+        t.typing.end_word(false);
+        assert_eq!(t.click(KEY_DOT), [text(".")]);
+        t.typing.accept("hello");
+        t.click(KEY_BACKSPACE);
+        assert_eq!(t.click(KEY_DOT), [text(".")]);
     }
 
     #[test]
