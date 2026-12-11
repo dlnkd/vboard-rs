@@ -30,7 +30,7 @@ It was inspired by [vboard](https://github.com/archisman-panigrahi/vboard), but 
 | Type a shifted character | Right-click the key, or arm Shift first. |
 | Use a modifier (Shift, Ctrl, Alt, AltGr, Super) | All modifiers work the same way. **Long-press** (half a second) or **right-click** it to arm it for the next key only. For example, right-click Super, then click E to send Super+E. Do it **again** to lock it: it stays on and shows a bright ring. Do it a third time, or click it, to turn it off. The key lights up as soon as it is armed or locked, even while you are still holding the button. |
 | Send a modifier on its own | Click it. This works like pressing the real key, so clicking Super opens the launcher. If the modifier is armed or locked, a click turns it off instead. |
-| Accept a suggestion | Click it. The word is completed and a space is added. |
+| Accept a suggestion | Click it. The word is completed and a space is added. If you then type `.` `,` `!` `?` `;` or `:`, the space is removed, so you get "hello." and not "hello .". |
 | Move the keyboard | Drag the dotted grip (top right) or any empty space (the border and the gaps between keys). You can also drag anywhere with the middle mouse button. |
 | Resize the keyboard | Drag the arrow grip in the bottom-right corner. The top-left corner stays in place, and the keys stay square. To resize freely, drag the grip with the right mouse button. |
 | Hide the keyboard | Click `×` (top-right corner), use the tray icon, or run `vboard-rs --toggle`. |
