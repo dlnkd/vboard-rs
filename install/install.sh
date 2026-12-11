@@ -24,14 +24,14 @@ if $system; then
     if $uninstall; then
         rm -f "$rules" "$modules"
         udevadm control --reload-rules
-        udevadm trigger --subsystem-match=misc --sysname-match=uinput
+        udevadm trigger --subsystem-match=misc --sysname-match=uinput --settle
         echo "uinput rule removed."
     else
         install -m 0644 "$here/install/70-vboard-rs-uinput.rules" "$rules"
         echo uinput > "$modules"
         modprobe uinput
         udevadm control --reload-rules
-        udevadm trigger --subsystem-match=misc --sysname-match=uinput
+        udevadm trigger --subsystem-match=misc --sysname-match=uinput --settle
         echo "uinput rule installed."
     fi
     exit 0

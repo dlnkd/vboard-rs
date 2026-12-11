@@ -44,6 +44,7 @@ Requires a compositor with layer-shell (KWin 6). Building needs Rust 1.89 or new
 ```sh
 sudo dnf install cargo pkgconf-pkg-config libxkbcommon-devel     # Fedora
 sudo apt install cargo pkg-config libxkbcommon-dev               # Ubuntu / Debian
+sudo pacman -S --needed rust base-devel libxkbcommon            # Arch
 ```
 
 ```sh
