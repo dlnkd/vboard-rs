@@ -124,7 +124,7 @@ This keeps your settings (`~/.config/vboard-rs`) and learned words (`learned.txt
 ## Credits
 
 - `data/words.txt` comes from [FrequencyWords](https://github.com/hermitdave/FrequencyWords) by Hermit Dave (the English 50k list, made from OpenSubtitles). It is licensed **CC BY-SA 4.0**. It was filtered against the Hunspell en_US dictionary, and common contractions were added.
-- `data/next.txt` was made from the English sentences of [Tatoeba](https://tatoeba.org), licensed **CC BY 2.0 FR**. It counts which words come after which. Proper nouns were left out (Tatoeba uses "Tom" and "Mary" in many sentences). `tools/build_next.py` rebuilds it from the [download](https://tatoeba.org/en/downloads).
+- `data/next.txt` was made from the English sentences of [Tatoeba](https://tatoeba.org), licensed **CC BY 2.0 FR**. It counts which words come after which. Proper nouns were left out (Tatoeba uses "Tom" and "Mary" in many sentences), except days, months and languages. `tools/build_next.py` rebuilds it from the [download](https://tatoeba.org/en/downloads).
 - Inspired by [vboard](https://github.com/archisman-panigrahi/vboard) by mdev588 and Archisman Panigrahi. No code from it is used.
 
 ## License

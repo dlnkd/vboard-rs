@@ -307,6 +307,15 @@ mod tests {
     }
 
     #[test]
+    fn days_months_and_languages_are_kept() {
+        let p = predictor();
+        assert!(p.next_words("speak", 5).contains(&"English".to_string()));
+        assert!(p.next_words("on", 5).len() == 5);
+        assert!(!p.next_words("Monday", 5).is_empty());
+        assert!(!p.next_words("December", 5).is_empty());
+    }
+
+    #[test]
     fn learned_pairs_boost_and_add_next_words() {
         let mut p = predictor();
         assert_ne!(p.next_words("how", 1), ["are"]);
