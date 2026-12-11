@@ -53,7 +53,7 @@ use wayland_protocols::wp::input_method::zv1::client::{
 use crate::config::{data_dir, Config, ThemeChoice};
 use crate::keymap::SystemKeymap;
 use crate::layout::{self, Key, Kind, Rect, Target, SUGGESTION_SLOTS};
-use crate::predict::Predictor;
+use crate::predict::{self, Predictor};
 use crate::render::{copy_to_argb, Renderer, Rgba};
 use crate::sink::{Notice, Sink};
 use crate::typing::{Output, Typing};
@@ -351,13 +351,20 @@ pub fn run(mode: Mode) -> bool {
         y: config.y.max(0),
         ..config
     };
-    let words = [data_dir().join("words.txt"), std::path::PathBuf::from("/usr/share/vboard-rs/words.txt")]
-        .into_iter()
-        .chain(std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.join("../../data/words.txt"))))
-        .find(|path| path.exists());
+    let data_file = |name: &str| {
+        [data_dir().join(name), std::path::PathBuf::from("/usr/share/vboard-rs").join(name)]
+            .into_iter()
+            .chain(std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.join("../../data").join(name))))
+            .find(|path| path.exists())
+    };
     // Rendering uses the plain dictionary, never words learned from your typing.
-    let learned = if keyboard { data_dir().join("learned.txt") } else { std::path::PathBuf::from("/dev/null") };
-    let predictor = Predictor::load(words, learned);
+    let learned = |name: &str| if keyboard { data_dir().join(name) } else { std::path::PathBuf::from("/dev/null") };
+    let predictor = Predictor::load(predict::Paths {
+        words: data_file("words.txt"),
+        next: data_file("next.txt"),
+        learned: learned("learned.txt"),
+        learned_next: learned("learned_next.txt"),
+    });
     if predictor.is_empty() {
         eprintln!("vboard: no words.txt found; suggestions disabled");
     }
@@ -638,6 +645,10 @@ impl App {
                     self.predictor.learn(&word);
                     self.schedule_learned_save();
                 }
+                Output::LearnPair(previous, word) => {
+                    self.predictor.learn_pair(&previous, &word);
+                    self.schedule_learned_save();
+                }
                 output => self.sink.send(output, self.keymap.as_mut()),
             }
         }
@@ -662,8 +673,15 @@ impl App {
 
     fn update_suggestions(&mut self) {
         let word = self.typing.word();
-        self.suggestions = if self.config.suggestions && !self.typing.sensitive && !word.is_empty() {
+        self.suggestions = if !self.config.suggestions || self.typing.sensitive {
+            vec![None; SUGGESTION_SLOTS]
+        } else if !word.is_empty() {
             self.predictor.arrange(word, &self.suggestions)
+        } else if let Some(previous) = self.typing.previous() {
+            let mut next: Vec<Option<String>> =
+                self.predictor.next_words(previous, SUGGESTION_SLOTS).into_iter().map(Some).collect();
+            next.resize(SUGGESTION_SLOTS, None);
+            next
         } else {
             vec![None; SUGGESTION_SLOTS]
         };

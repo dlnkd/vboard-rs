@@ -21,7 +21,7 @@ stage="$(mktemp -d)"
 trap 'rm -rf "$stage"' EXIT
 mkdir -p "$stage/$name/data" "$stage/$name/install" dist
 cp "$bin" README.md LICENSE "$stage/$name/"
-cp data/words.txt "$stage/$name/data/"
+cp data/words.txt data/next.txt "$stage/$name/data/"
 cp install/install.sh install/70-vboard-rs-uinput.rules "$stage/$name/install/"
 tar czf "dist/$name.tar.gz" -C "$stage" "$name"
 (cd dist && sha256sum "$name.tar.gz" > "$name.tar.gz.sha256")

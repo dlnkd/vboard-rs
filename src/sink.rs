@@ -125,7 +125,7 @@ impl Sink {
         Notice::Nothing
     }
 
-    /// Send `output`. `Output::Learn` is not for the sink and is ignored.
+    /// Send `output`. `Output::Learn` and `Output::LearnPair` are not for the sink and are ignored.
     pub fn send(&mut self, output: Output, keymap: Option<&mut SystemKeymap>) {
         match output {
             Output::Text(text) => self.type_text(&text, keymap),
@@ -143,7 +143,7 @@ impl Sink {
                     self.type_keys(&text, keymap);
                 }
             },
-            Output::Learn(_) => {}
+            Output::Learn(_) | Output::LearnPair(..) => {}
         }
     }
 

@@ -50,7 +50,7 @@ if $uninstall; then
     if [[ -x "$bin_dest" ]]; then
         "$bin_dest" --quit 2>/dev/null || true
     fi
-    rm -f "$bin_dest" "$desktop" "$data_dir/words.txt"
+    rm -f "$bin_dest" "$desktop" "$data_dir/words.txt" "$data_dir/next.txt"
     rmdir --ignore-fail-on-non-empty "$data_dir" 2>/dev/null || true
     echo "Uninstalled. KWin no longer uses vboard-rs as its input method."
     echo "Kept your settings and learned words; to delete them too:"
@@ -70,6 +70,7 @@ else
 fi
 install -Dm 0755 "$bin" "$bin_dest"
 install -Dm 0644 "$here/data/words.txt" "$data_dir/words.txt"
+install -Dm 0644 "$here/data/next.txt" "$data_dir/next.txt"
 install -Dm 0644 /dev/stdin "$desktop" <<DESKTOP
 [Desktop Entry]
 Type=Application

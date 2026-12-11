@@ -18,6 +18,8 @@ pub enum Output {
     Replace { delete: String, text: String },
     /// Remember a finished word for suggestions.
     Learn(String),
+    /// Remember that the second word was typed right after the first.
+    LearnPair(String, String),
 }
 
 #[derive(Default)]
@@ -26,6 +28,9 @@ pub struct Typing {
     caps: bool,
     /// The word being typed, for suggestions.
     word: String,
+    /// The last finished word, while only a space has come after it: next
+    /// words are suggested for it, and the next word is learned as its pair.
+    previous: Option<String>,
     /// A password or other sensitive field: learn nothing.
     pub sensitive: bool,
     /// The last thing typed was an accepted suggestion and the space after
@@ -50,6 +55,11 @@ impl Typing {
 
     pub fn word(&self) -> &str {
         &self.word
+    }
+
+    /// The finished word to suggest next words for, if any.
+    pub fn previous(&self) -> Option<&str> {
+        self.previous.as_deref()
     }
 
     pub fn caps(&self) -> bool {
@@ -93,14 +103,32 @@ impl Typing {
     }
 
     /// End the current word, learning it if `learn` and it's worth learning.
+    /// Anything but a space after it (see `finish_word`) means no next words.
     pub fn end_word(&mut self, learn: bool) -> Vec<Output> {
+        self.finish_word(learn, false)
+    }
+
+    /// End the current word. `then_space`: a space followed it, so it stays
+    /// as the previous word for next-word suggestions.
+    fn finish_word(&mut self, learn: bool, then_space: bool) -> Vec<Output> {
         self.auto_space = false;
         let word = std::mem::take(&mut self.word);
-        if learn && !self.sensitive && word.chars().count() > 1 {
-            vec![Output::Learn(word)]
-        } else {
-            Vec::new()
+        let previous = self.previous.take();
+        let mut out = Vec::new();
+        if !learn || self.sensitive || word.is_empty() {
+            return out;
         }
+        if let Some(previous) = previous {
+            out.push(Output::LearnPair(previous, word.clone()));
+        }
+        // One-letter words are too short to suggest, but "I" and "a" still pair.
+        if word.chars().count() > 1 {
+            out.push(Output::Learn(word.clone()));
+        }
+        if then_space {
+            self.previous = Some(word);
+        }
+        out
     }
 
     /// A click on `key`; `right_click` shifts a character key. A modifier
@@ -125,7 +153,10 @@ impl Typing {
                     match keymap {
                         Some(km) if km.compose_pending() => km.reset_compose(),
                         _ => {
-                            self.word.pop();
+                            if self.word.pop().is_none() {
+                                // The space after the previous word is gone.
+                                self.previous = None;
+                            }
                         }
                     }
                 } else {
@@ -146,7 +177,7 @@ impl Typing {
                         if wordy {
                             self.word.push_str(&text);
                         } else {
-                            out.extend(self.end_word(true));
+                            out.extend(self.finish_word(true, text == " "));
                         }
                     }
                 }
@@ -173,7 +204,7 @@ impl Typing {
             None => Output::Replace { delete: typed, text: format!("{suggestion} ") },
         }];
         self.word = suggestion.to_string();
-        out.extend(self.end_word(true));
+        out.extend(self.finish_word(true, true));
         self.auto_space = true;
         self.clear_mods();
         out
@@ -190,6 +221,7 @@ mod tests {
     const KEY_E: u16 = 18;
     const KEY_H: u16 = 35;
     const KEY_I: u16 = 23;
+    const KEY_M: u16 = 50;
     const KEY_Q: u16 = 16;
     const KEY_1: u16 = 2;
     const KEY_9: u16 = 10;
@@ -482,7 +514,7 @@ mod tests {
         let mut t = Test::new("us");
         t.typing.accept("hello");
         t.click(KEY_A);
-        assert_eq!(t.click(KEY_DOT), [text(".")]);
+        assert_eq!(t.click(KEY_DOT)[0], text("."));
         // A second mark after the first one stays as typed: "hello.."
         t.typing.accept("hello");
         t.click(KEY_DOT);
@@ -507,6 +539,71 @@ mod tests {
         t.typing.accept("hello");
         t.click(KEY_BACKSPACE);
         assert_eq!(t.click(KEY_DOT), [text(".")]);
+    }
+
+    #[test]
+    fn a_space_keeps_the_word_for_next_words() {
+        let mut t = Test::new("us");
+        t.type_keys(&[KEY_H, KEY_I]);
+        assert_eq!(t.typing.previous(), None);
+        t.click(KEY_SPACE);
+        assert_eq!(t.typing.previous(), Some("hi"));
+        // Typing the next word keeps it until that word is finished.
+        t.type_keys(&[KEY_A]);
+        assert_eq!(t.typing.previous(), Some("hi"));
+    }
+
+    #[test]
+    fn finishing_the_next_word_learns_the_pair() {
+        let mut t = Test::new("us");
+        t.type_keys(&[KEY_I, KEY_SPACE, KEY_A, KEY_M]);
+        let out = t.click(KEY_SPACE);
+        assert!(out.contains(&Output::LearnPair("i".into(), "am".into())), "{out:?}");
+        assert!(out.contains(&Output::Learn("am".into())));
+        assert_eq!(t.typing.previous(), Some("am"));
+    }
+
+    #[test]
+    fn an_accepted_suggestion_pairs_and_chains() {
+        let mut t = Test::new("us");
+        t.type_keys(&[KEY_H, KEY_I, KEY_SPACE]);
+        let out = t.typing.accept("there");
+        assert!(out.contains(&Output::LearnPair("hi".into(), "there".into())), "{out:?}");
+        assert_eq!(t.typing.previous(), Some("there"));
+    }
+
+    #[test]
+    fn punctuation_enter_and_resets_end_the_chain() {
+        let mut t = Test::new("us");
+        t.type_keys(&[KEY_H, KEY_I]);
+        t.click(KEY_DOT);
+        assert_eq!(t.typing.previous(), None);
+        t.type_keys(&[KEY_H, KEY_I, KEY_SPACE]);
+        t.click(KEY_ENTER);
+        assert_eq!(t.typing.previous(), None);
+        t.type_keys(&[KEY_H, KEY_I, KEY_SPACE]);
+        t.typing.end_word(false);
+        assert_eq!(t.typing.previous(), None);
+        // After punctuation, the next word doesn't pair with the one before it.
+        t.type_keys(&[KEY_H, KEY_I, KEY_DOT, KEY_SPACE, KEY_A, KEY_M]);
+        assert!(!t.click(KEY_SPACE).iter().any(|o| matches!(o, Output::LearnPair(..))));
+    }
+
+    #[test]
+    fn backspacing_the_space_ends_the_chain() {
+        let mut t = Test::new("us");
+        t.type_keys(&[KEY_H, KEY_I, KEY_SPACE]);
+        t.click(KEY_BACKSPACE);
+        assert_eq!(t.typing.previous(), None);
+    }
+
+    #[test]
+    fn password_fields_keep_no_previous_word_and_learn_no_pairs() {
+        let mut t = Test::new("us");
+        t.typing.sensitive = true;
+        t.type_keys(&[KEY_I, KEY_SPACE, KEY_A, KEY_M]);
+        assert_eq!(t.typing.previous(), None);
+        assert_eq!(t.click(KEY_SPACE), [text(" ")]);
     }
 
     #[test]
