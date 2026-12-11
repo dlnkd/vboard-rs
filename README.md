@@ -3,6 +3,8 @@
 A small, fast, mouse-driven on-screen keyboard for **KDE Plasma on Wayland**, written in Rust.
 It was inspired by [vboard](https://github.com/archisman-panigrahi/vboard) but is a from-scratch rewrite.
 
+> **AI disclosure:** all of the code in vboard-rs was written by an AI coding assistant (Claude). I designed it, tested it, and use it every day.
+
 ![vboard-rs, default dark theme](docs/screenshot.png)
 
 - **About 25 MB of memory, a 3.5 MB binary, and no CPU use while idle.** No GUI toolkit: it talks to Wayland directly and draws with tiny-skia and fontdue.
