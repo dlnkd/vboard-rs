@@ -94,7 +94,10 @@ impl ksni::Tray for Tray {
 }
 
 pub fn spawn(tx: Sender<Msg>, visible: bool, suggestions: bool, function_row: bool, theme: ThemeChoice) -> Option<Handle<Tray>> {
-    match (Tray { visible, suggestions, function_row, theme, tx }).spawn() {
+    // KWin starts us before kded6 owns the StatusNotifierWatcher at login;
+    // wait for it to appear instead of giving up on the icon.
+    let tray = Tray { visible, suggestions, function_row, theme, tx };
+    match tray.assume_sni_available(true).spawn() {
         Ok(handle) => Some(handle),
         Err(err) => {
             eprintln!("vboard: no tray icon ({err})");
