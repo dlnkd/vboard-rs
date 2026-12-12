@@ -1,6 +1,6 @@
 # Maintainer: dlnkd <git at dlnkd dot com>
 pkgname=vboard-rs
-pkgver=0.2.2
+pkgver=0.2.3
 pkgrel=1
 pkgdesc='Small, fast on-screen keyboard for KDE Plasma on Wayland, for mouse and touch'
 arch=('x86_64' 'aarch64')
@@ -11,7 +11,7 @@ makedepends=('cargo')
 options=('!debug')
 install=vboard-rs.install
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('e5d4113ca1c7d18546a792d3b17b28ac7f5a2c8167f5bf1476d68a71a7f7a039')
+sha256sums=('c9ab3a10624bcabf7dd06c86d050c0b9673acc25607bd7f89dd126ae9a019466')
 
 prepare() {
   cd "$pkgname-$pkgver"
