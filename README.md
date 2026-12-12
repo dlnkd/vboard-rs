@@ -64,7 +64,7 @@ The binary needs glibc 2.43 or newer: for example Fedora 44, Ubuntu or Kubuntu 2
 
 ### From source
 
-Building needs Rust 1.89 or newer, a C compiler, `pkg-config` and the xkbcommon headers:
+Building needs Rust 1.89 or newer, a C compiler (Rust uses it to link the program), `pkg-config` and the xkbcommon development package:
 
 ```sh
 sudo dnf install cargo pkgconf-pkg-config libxkbcommon-devel     # Fedora
