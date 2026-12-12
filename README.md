@@ -53,7 +53,7 @@ If a monitor change leaves the keyboard off the screen, it moves back onto the s
 
 You need **KDE Plasma 6 in a Wayland session** (the default since Plasma 6.0). To check, open System Settings → About this System, or run `kinfo` in a terminal: **KDE Plasma Version** should start with 6, and **Graphics Platform** should say Wayland.
 
-Tested on Fedora 45 (KDE Plasma Desktop), openSUSE Tumbleweed, Arch Linux and Kubuntu 26.04, with Plasma 6.6 to 6.8. Other distributions with Plasma 6 on Wayland should work too. Plasma 5 (for example Kubuntu 24.04) is not supported.
+Tested on Fedora 45 (KDE Plasma Desktop), openSUSE Tumbleweed, Arch Linux and Kubuntu 26.04, and on the Steam Deck in desktop mode (SteamOS 3.9, with the touch screen), with Plasma 6.6 to 6.8. Other distributions with Plasma 6 on Wayland should work too. Plasma 5 (for example Kubuntu 24.04) is not supported.
 
 ### On Arch Linux
 
