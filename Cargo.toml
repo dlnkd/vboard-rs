@@ -4,7 +4,7 @@ version = "0.2.1"
 edition = "2024"
 rust-version = "1.89"
 license = "MIT"
-description = "A small, fast, mouse-driven on-screen keyboard for KDE Plasma on Wayland"
+description = "A small, fast on-screen keyboard for KDE Plasma on Wayland, for mouse and touch"
 repository = "https://github.com/dlnkd/vboard-rs"
 
 [dependencies]
