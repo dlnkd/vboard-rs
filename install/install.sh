@@ -2,6 +2,7 @@
 # Install vboard-rs for the current user and make it KWin's input method.
 #   ./install/install.sh                        install for this user
 #   sudo ./install/install.sh --system          install the uinput permission rule
+#                                               (only needed if KWin doesn't offer fake input)
 #   ./install/install.sh --uninstall            remove the per-user install
 #   sudo ./install/install.sh --system --uninstall   remove the uinput rule
 set -euo pipefail
@@ -80,6 +81,7 @@ Exec=$bin_dest --show
 Icon=input-keyboard-virtual
 Categories=Utility;Accessibility;
 X-KDE-Wayland-VirtualKeyboard=true
+X-KDE-Wayland-Interfaces=org_kde_kwin_fake_input
 DESKTOP
 
 # Point KWin's input method at vboard-rs (toggling so KConfig notifies KWin).

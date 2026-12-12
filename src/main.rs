@@ -12,6 +12,7 @@ mod render;
 mod sink;
 mod tray;
 mod typing;
+mod keys;
 mod uinput;
 
 pub enum Msg {

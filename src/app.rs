@@ -57,7 +57,8 @@ use crate::predict::{self, Predictor};
 use crate::render::{copy_to_argb, Renderer, Rgba};
 use crate::sink::{Notice, Sink};
 use crate::typing::{Output, Typing};
-use crate::uinput::Uinput;
+use crate::keys::Keys;
+use wayland_protocols_plasma::fake_input::client::org_kde_kwin_fake_input::OrgKdeKwinFakeInput;
 use crate::{ipc, kde, tray, Msg};
 
 const BTN_LEFT: u32 = 0x110;
@@ -207,6 +208,9 @@ struct ImContextData;
 /// User data for protocol objects that send no events vboard-rs needs.
 struct ProtocolData;
 
+impl Dispatch2<OrgKdeKwinFakeInput, App> for ProtocolData {
+    fn event(&self, _: &mut App, _: &OrgKdeKwinFakeInput, _: <OrgKdeKwinFakeInput as wayland_client::Proxy>::Event, _: &Connection, _: &QueueHandle<App>) {}
+}
 impl Dispatch2<WpFractionalScaleManagerV1, App> for ProtocolData {
     fn event(&self, _: &mut App, _: &WpFractionalScaleManagerV1, _: <WpFractionalScaleManagerV1 as wayland_client::Proxy>::Event, _: &Connection, _: &QueueHandle<App>) {}
 }
@@ -320,8 +324,13 @@ pub fn run(mode: Mode) -> bool {
         let input_method = globals.bind::<ZwpInputMethodV1, App, ImData>(&qh, 1..=1, ImData).ok();
         eprintln!(
             "vboard: input method {}",
-            if input_method.is_some() { "available (launched by KWin)" } else { "not available; using uinput only" }
+            if input_method.is_some() { "available (launched by KWin)" } else { "not available; sending all text as key presses" }
         );
+    }
+    // Key presses through KWin, without /dev/uinput (see keys.rs).
+    let fake_input = if keyboard { globals.bind::<OrgKdeKwinFakeInput, App, ProtocolData>(&qh, 4..=5, ProtocolData).ok() } else { None };
+    if keyboard {
+        eprintln!("vboard: key presses through {}", if fake_input.is_some() { "KWin fake input" } else { "/dev/uinput" });
     }
 
     let (tx, rx): (channel::Sender<Msg>, Channel<Msg>) = channel::channel();
@@ -414,7 +423,7 @@ pub fn run(mode: Mode) -> bool {
         hold: None,
         keymap: None,
         group: 0,
-        sink: Sink::new(if keyboard { Uinput::new() } else { Uinput::disabled() }),
+        sink: Sink::new(if keyboard { Keys::new(fake_input) } else { Keys::disabled() }),
         rows: layout::rows(false, false),
         typing: Typing::new(),
         predictor,
@@ -433,13 +442,14 @@ pub fn run(mode: Mode) -> bool {
     if force_visible || app.config.start_visible {
         app.show();
     }
-    if !app.sink.uinput_available() {
-        // Usually the udev rule (install.sh --system) is missing. Text still
+    if !app.sink.keys_available() {
+        // KWin didn't offer fake input (an old KWin without the desktop-file
+        // entry, or another compositor) and there's no udev rule. Text still
         // works through the input method, but Enter, Backspace and the rest
         // silently wouldn't, and the log is somewhere nobody looks.
         kde::notify(
-            "vboard-rs can't use /dev/uinput",
-            "Enter, Backspace, arrows, Tab, Esc and shortcuts won't work until you run: sudo ./install/install.sh --system. They start working right after; no need to log out.",
+            "vboard-rs can't send key presses",
+            "Enter, Backspace, arrows, Tab, Esc and shortcuts won't work. Run: sudo ./install/install.sh --system. They start working right after; no need to log out.",
         );
     }
 

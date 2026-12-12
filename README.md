@@ -16,7 +16,7 @@ It was inspired by [vboard](https://github.com/archisman-panigrahi/vboard), but 
 - **A floating panel** you can place anywhere. It stays on top, never takes focus from your app, and needs no window rules.
 - **Two ways to send keys:**
   - When a text field has focus, text goes through KWin's **input method** (`zwp_input_method_v1`). This way it can type any character, whatever your layout.
-  - Shortcuts (Ctrl, Alt or Super + a key), Enter, Backspace, Tab, Esc and the arrow keys go through **uinput**. So does all typing in apps that don't support text input, such as games and XWayland apps.
+  - Shortcuts (Ctrl, Alt or Super + a key), Enter, Backspace, Tab, Esc and the arrow keys are sent as **key presses**, like a real keyboard's. So is all typing in apps that don't support text input, such as games and XWayland apps. Key presses go through KWin's fake-input protocol, so no special permissions are needed. On other compositors they go through `/dev/uinput` instead.
 - **Follows your system layout.** Key labels come from your current XKB keymap, and they change when you switch layouts in KDE. Dead keys and AltGr work. Layouts that need the extra key left of Z (`< >` on German and French keyboards) get it. Layouts that use right Alt as AltGr get an AltGr key.
 - **Made for one pointer.** One pointer never needs two copies of a key, so there is no right Ctrl or right Super, and the space bar is wide. ↑ is directly above ↓, with right Shift next to it. The resize grip is in the bottom-right corner and × is in the top-right corner.
 - **Word suggestions,** ranked by how common the word is and by what you type. A suggestion keeps its place while you keep typing, so it doesn't move away from the pointer.
@@ -53,11 +53,10 @@ You need KDE Plasma 6 (KWin 6).
 
 ### From a release (no Rust needed)
 
-Each [release](../../releases) has an x86_64 tarball with a ready-made binary. Unpack it, and run these two commands in the unpacked folder:
+Each [release](../../releases) has an x86_64 tarball with a ready-made binary. Unpack it, and run this command in the unpacked folder:
 
 ```sh
-sudo ./install/install.sh --system  # once: lets your user use /dev/uinput (udev rule)
-./install/install.sh                # installs to ~/.local and sets vboard-rs as KWin's input method
+./install/install.sh   # installs to ~/.local and sets vboard-rs as KWin's input method
 ```
 
 The binary needs glibc 2.43 or newer: for example Fedora 44, Ubuntu or Kubuntu 26.04, or Arch. On older systems, build from source.
@@ -72,25 +71,33 @@ sudo apt install cargo pkg-config libxkbcommon-dev               # Ubuntu / Debi
 sudo pacman -S --needed rust base-devel libxkbcommon            # Arch
 ```
 
-Then run the same two commands in the source folder. `install.sh` builds the program first.
+Then run the same command in the source folder. `install.sh` builds the program first.
 
 ### What the install does
 
-`install.sh --system` adds a udev rule that lets your user use `/dev/uinput`. Without it, letters still type, but Enter, Backspace, Tab, Esc, the arrow keys and shortcuts don't, and vboard-rs shows a notification about it. Once the rule is installed, these keys work right away, without logging out. If KDE Connect or Steam is installed, your user may already have access to uinput.
-
-`install.sh` sets KWin's `[Wayland] InputMethod` (in `~/.config/kwinrc`) to `vboard-rs.desktop` and turns on the virtual keyboard. After that:
+`install.sh` installs `vboard-rs.desktop`, which asks KWin for its fake-input protocol, then sets KWin's `[Wayland] InputMethod` (in `~/.config/kwinrc`) to it and turns on the virtual keyboard. After that:
 
 - KWin starts vboard-rs when you log in, and restarts it if it crashes.
 - After `vboard-rs --quit`, it stays closed until you log out and back in.
 - In System Settings → Keyboard → Virtual Keyboard, you can switch between vboard-rs and other on-screen keyboards. Choosing vboard-rs there also starts it again.
 
-You can also start `vboard-rs` by hand, without KWin. It then sends everything through uinput.
+You can also start `vboard-rs` by hand, without KWin. It then types everything as key presses.
+
+#### Only if key presses don't work
+
+If KWin doesn't give vboard-rs its fake-input protocol (on another compositor, for example), vboard-rs uses `/dev/uinput`, which needs a udev rule. vboard-rs shows a notification when this is the case: letters still type, but Enter, Backspace, Tab, Esc, the arrow keys and shortcuts don't. Install the rule with:
+
+```sh
+sudo ./install/install.sh --system   # lets your user use /dev/uinput
+```
+
+The keys work right away, without logging out.
 
 ### Uninstalling
 
 ```sh
 ./install/install.sh --uninstall                # stops and removes vboard-rs, gives KWin's input method back
-sudo ./install/install.sh --system --uninstall  # removes the uinput rule
+sudo ./install/install.sh --system --uninstall  # removes the uinput rule, if you installed it
 ```
 
 Your settings and learned words are kept. To remove them too, delete `~/.config/vboard-rs` and `~/.local/share/vboard-rs`.
@@ -101,14 +108,15 @@ Your settings and learned words are kept. To remove them too, delete `~/.config/
 |---|---|
 | `src/main.rs` | Command-line options; passes commands to a running instance; starts the app |
 | `src/app.rs` | Wayland setup, pointer input, moving and resizing, key repeat, drawing. Passes the output of `typing.rs` to `sink.rs` |
-| `src/sink.rs` | Decides where output goes: the input method when a text field has focus, uinput otherwise. Includes the fallbacks for apps that silently drop or ignore input-method requests |
+| `src/sink.rs` | Decides where output goes: the input method when a text field has focus, key presses otherwise. Includes the fallbacks for apps that silently drop or ignore input-method requests |
 | `src/typing.rs` | Decides what a click types: modifiers, Caps Lock, the current and previous word, accepted suggestions, and what gets learned. It has no Wayland code, so it can be tested directly |
 | `src/keymap.rs` | The current XKB keymap: key labels, which keystrokes type a character, dead keys, and whether the layout needs the extra key left of Z |
 | `src/layout.rs` | The key grid: the optional function row and the other rows, with the extra key and AltGr when needed; 15 units wide. Also where each key, suggestion and grip is on the panel, and the sizes for resizing |
 | `src/modifiers.rs` | Armed and locked modifiers (changed by long-press or right-click) |
 | `src/predict.rs` | Word suggestions ranked by frequency, next-word suggestions, and learning |
 | `src/render.rs` | Rounded rectangles, icons, glyph cache |
-| `src/uinput.rs` | The virtual keyboard device. If it can't be opened, it tries again when a key needs it |
+| `src/keys.rs` | Sends key presses through KWin's fake-input protocol, or through `uinput.rs` if KWin doesn't offer it |
+| `src/uinput.rs` | Virtual keyboard device through `/dev/uinput`. If it can't be opened, it tries again when a key needs it |
 | `src/tray.rs` | Tray icon and menu; About dialog (with kdialog) |
 | `src/kde.rs` | Follows KDE's keyboard layout and light or dark setting; sends notifications |
 | `src/ipc.rs` | Socket that makes sure only one copy runs, and handles `--toggle`, `--show`, `--hide`, `--quit` |
@@ -116,7 +124,7 @@ Your settings and learned words are kept. To remove them too, delete `~/.config/
 | `data/words.txt` | Word list with frequencies, for suggestions |
 | `data/next.txt` | Up to five common next words for each word |
 | `tools/build_next.py` | Builds `data/next.txt` from Tatoeba's English sentences |
-| `install/` | `install.sh` (installs and registers with KWin), the uinput udev rule, and `package.sh` (builds the release tarball) |
+| `install/` | `install.sh` (installs and registers with KWin), the optional uinput udev rule, and `package.sh` (builds the release tarball) |
 
 `vboard-rs --render-png FILE [dark|light] [typed-word]` draws the keyboard with default settings to a PNG file. `docs/screenshot.png` was made with `--render-png docs/screenshot.png dark hel`.
 

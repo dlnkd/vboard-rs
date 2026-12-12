@@ -1,5 +1,5 @@
 //! Where typed output goes: the Wayland input method when a text field is
-//! focused, uinput key presses otherwise. Hides which path is used, and the
+//! focused, key presses (keys.rs) otherwise. Hides which path is used, and the
 //! workaround for clients that drop input-method text without saying so.
 
 use wayland_protocols::wp::input_method::zv1::client::zwp_input_method_context_v1::{self, ZwpInputMethodContextV1};
@@ -7,7 +7,7 @@ use wayland_protocols::wp::input_method::zv1::client::zwp_input_method_context_v
 use crate::keymap::{self, SystemKeymap};
 use crate::layout;
 use crate::typing::Output;
-use crate::uinput::Uinput;
+use crate::keys::Keys;
 
 // zwp_text_input_v1 content purpose / hints
 const PURPOSE_PASSWORD: u32 = 8;
@@ -69,7 +69,7 @@ impl Focus {
 }
 
 pub struct Sink {
-    uinput: Uinput,
+    keys: Keys,
     context: Option<ZwpInputMethodContextV1>,
     /// Commits before KWin's first commit_state serial are dropped.
     serial: Option<u32>,
@@ -77,12 +77,12 @@ pub struct Sink {
 }
 
 impl Sink {
-    pub fn new(uinput: Uinput) -> Self {
-        Sink { uinput, context: None, serial: None, focus: Focus::default() }
+    pub fn new(keys: Keys) -> Self {
+        Sink { keys, context: None, serial: None, focus: Focus::default() }
     }
 
-    pub fn uinput_available(&self) -> bool {
-        self.uinput.available()
+    pub fn keys_available(&self) -> bool {
+        self.keys.available()
     }
 
     /// A text field got focus.
@@ -129,7 +129,7 @@ impl Sink {
     pub fn send(&mut self, output: Output, keymap: Option<&mut SystemKeymap>) {
         match output {
             Output::Text(text) => self.type_text(&text, keymap),
-            Output::Key { code, held } => self.uinput.tap(code, &held),
+            Output::Key { code, held } => self.keys.tap(code, &held),
             Output::Replace { delete, text } => match self.target() {
                 Some((context, serial)) if self.focus.before_cursor_ends_with(&delete) => {
                     context.delete_surrounding_text(-(delete.len() as i32), delete.len() as u32);
@@ -138,7 +138,7 @@ impl Sink {
                 // All as keys, so the Backspaces can't arrive after the text.
                 _ => {
                     for _ in delete.chars() {
-                        self.uinput.tap(layout::KEY_BACKSPACE, &[]);
+                        self.keys.tap(layout::KEY_BACKSPACE, &[]);
                     }
                     self.type_keys(&text, keymap);
                 }
@@ -177,7 +177,7 @@ impl Sink {
                 if stroke.level3 {
                     held.extend(level3);
                 }
-                self.uinput.tap(stroke.code, &held);
+                self.keys.tap(stroke.code, &held);
             }
         }
     }
