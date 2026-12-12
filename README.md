@@ -55,6 +55,19 @@ You need **KDE Plasma 6 in a Wayland session** (the default since Plasma 6.0). T
 
 Tested on Fedora 45 (KDE Plasma Desktop), openSUSE Tumbleweed, Arch Linux and Kubuntu 26.04, with Plasma 6.6 to 6.8. Other distributions with Plasma 6 on Wayland should work too. Plasma 5 (for example Kubuntu 24.04) is not supported.
 
+### On Arch Linux
+
+`packaging/arch/` has a PKGBUILD that builds the latest release and installs it with pacman:
+
+```sh
+sudo pacman -S --needed git base-devel
+git clone https://github.com/dlnkd/vboard-rs
+cd vboard-rs/packaging/arch
+makepkg -si
+```
+
+Then choose vboard-rs in System Settings → Keyboard → Virtual Keyboard. To remove it, run `sudo pacman -R vboard-rs`.
+
 ### From a release (no Rust needed)
 
 Each [release](../../releases) has an x86_64 tarball with a ready-made binary. Unpack it, and run this command in the unpacked folder:
@@ -131,6 +144,7 @@ Your settings and learned words are kept. To remove them too, delete `~/.config/
 | `data/words.txt` | Word list with frequencies, for suggestions |
 | `data/next.txt` | Up to five common next words for each word |
 | `tools/build_next.py` | Builds `data/next.txt` from Tatoeba's English sentences |
+| `packaging/arch/` | PKGBUILD for Arch Linux (system-wide install with pacman) |
 | `install/` | `install.sh` (installs and registers with KWin), the optional uinput udev rule, and `package.sh` (builds the release tarball) |
 
 `vboard-rs --render-png FILE [dark|light] [typed-word]` draws the keyboard with default settings to a PNG file. `docs/screenshot.png` was made with `--render-png docs/screenshot.png dark hel`.

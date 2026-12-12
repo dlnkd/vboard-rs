@@ -1,0 +1,60 @@
+# Maintainer: dlnkd <git at dlnkd dot com>
+pkgname=vboard-rs
+pkgver=0.2.2
+pkgrel=1
+pkgdesc='Small, fast on-screen keyboard for KDE Plasma on Wayland, for mouse and touch'
+arch=('x86_64' 'aarch64')
+url='https://github.com/dlnkd/vboard-rs'
+license=('MIT' 'CC-BY-SA-4.0' 'LicenseRef-CC-BY-2.0-FR')
+depends=('kwin' 'libxkbcommon' 'fontconfig' 'libgcc' 'glibc')
+makedepends=('cargo')
+options=('!debug')
+install=vboard-rs.install
+source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
+sha256sums=('e5d4113ca1c7d18546a792d3b17b28ac7f5a2c8167f5bf1476d68a71a7f7a039')
+
+prepare() {
+  cd "$pkgname-$pkgver"
+  export RUSTUP_TOOLCHAIN=stable
+  cargo fetch --locked --target "$(rustc --print host-tuple)"
+}
+
+build() {
+  cd "$pkgname-$pkgver"
+  export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR=target
+  cargo build --frozen --release
+}
+
+check() {
+  cd "$pkgname-$pkgver"
+  export RUSTUP_TOOLCHAIN=stable
+  cargo test --frozen --release
+}
+
+package() {
+  cd "$pkgname-$pkgver"
+  install -Dm0755 target/release/vboard-rs "$pkgdir/usr/bin/vboard-rs"
+  install -Dm0644 data/words.txt "$pkgdir/usr/share/vboard-rs/words.txt"
+  install -Dm0644 data/next.txt "$pkgdir/usr/share/vboard-rs/next.txt"
+  install -Dm0644 /dev/stdin "$pkgdir/usr/share/applications/vboard-rs.desktop" <<DESKTOP
+[Desktop Entry]
+Type=Application
+Name=vboard-rs
+Comment=On-screen keyboard for mouse and touch
+Exec=/usr/bin/vboard-rs --show
+Icon=input-keyboard-virtual
+Categories=Utility;Accessibility;
+X-KDE-Wayland-VirtualKeyboard=true
+X-KDE-Wayland-Interfaces=org_kde_kwin_fake_input
+DESKTOP
+  install -Dm0644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
+  install -Dm0644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -Dm0644 /dev/stdin "$pkgdir/usr/share/licenses/$pkgname/DATA-LICENSES" <<LICENSES
+/usr/share/vboard-rs/words.txt is from FrequencyWords by Hermit Dave,
+licensed CC BY-SA 4.0: https://creativecommons.org/licenses/by-sa/4.0/
+
+/usr/share/vboard-rs/next.txt was made from Tatoeba (https://tatoeba.org),
+licensed CC BY 2.0 FR: https://creativecommons.org/licenses/by/2.0/fr/deed.en
+LICENSES
+}

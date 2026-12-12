@@ -1,0 +1,12 @@
+post_install() {
+  echo "To use vboard-rs, choose it in System Settings > Keyboard > Virtual Keyboard."
+}
+
+post_upgrade() {
+  echo "To start the new version now, run: pkill -x vboard-rs (KWin starts it again)."
+}
+
+post_remove() {
+  echo "vboard-rs keeps running until you log out. To use another virtual keyboard,"
+  echo "choose it in System Settings > Keyboard > Virtual Keyboard."
+}
