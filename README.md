@@ -15,7 +15,7 @@ It was inspired by [vboard](https://github.com/archisman-panigrahi/vboard), but 
 - **Light on resources:** about 25 MB of memory, a 3.4 MB binary, and no CPU use when idle. It uses no GUI toolkit: it talks to Wayland directly and draws with tiny-skia and fontdue.
 - **A floating panel** you can place anywhere. It stays on top, never takes focus from your app, and needs no window rules.
 - **Two ways to send keys:**
-  - When a text field has focus, text goes through KWin's **input method** (`zwp_input_method_v1`). This way it can type any character, whatever your layout.
+  - When a text field has focus, text goes through KWin's **input method** (`zwp_input_method_v1`), if vboard-rs is KWin's virtual keyboard (see [What the install does](#what-the-install-does)). This way it can type any character, whatever your layout.
   - Shortcuts (Ctrl, Alt or Super + a key), Enter, Backspace, Tab, Esc and the arrow keys are sent as **key presses**, like a real keyboard's. So is all typing in apps that don't support text input, such as games and XWayland apps. Key presses go through KWin's fake-input protocol, so no special permissions are needed. On other compositors they go through `/dev/uinput` instead.
 - **Follows your system layout.** Key labels come from your current XKB keymap, and they change when you switch layouts in KDE. Dead keys and AltGr work. Layouts that need the extra key left of Z (`< >` on German and French keyboards) get it. Layouts that use right Alt as AltGr get an AltGr key.
 - **Made for one pointer.** One pointer never needs two copies of a key, so there is no right Ctrl or right Super, and the space bar is wide. ↑ is directly above ↓, with right Shift next to it. The resize grip is in the bottom-right corner and × is in the top-right corner.
@@ -73,7 +73,7 @@ Then choose vboard-rs in System Settings → Keyboard → Virtual Keyboard. To r
 Each [release](../../releases) has an x86_64 tarball with a ready-made binary. Unpack it, and run this command in the unpacked folder:
 
 ```sh
-./install/install.sh   # installs to ~/.local and sets vboard-rs as KWin's input method
+./install/install.sh   # installs to ~/.local; see "What the install does" below
 ```
 
 The binary needs glibc 2.43 or newer: for example Fedora 44 or newer, Ubuntu or Kubuntu 26.04, openSUSE Tumbleweed, or Arch. On older systems, build from source.
@@ -95,13 +95,17 @@ Then run the same command in the source folder. `install.sh` builds the program 
 
 ### What the install does
 
-`install.sh` installs `vboard-rs.desktop`, which asks KWin for its fake-input protocol, then sets KWin's `[Wayland] InputMethod` (in `~/.config/kwinrc`) to it and turns on the virtual keyboard. After that:
+`install.sh` copies the program and its word lists to `~/.local`, and installs `vboard-rs.desktop`, which asks KWin for its fake-input protocol. It doesn't change your keyboard layout or how your real keyboard types.
 
-- KWin starts vboard-rs when you log in, and restarts it if it crashes.
-- After `vboard-rs --quit`, it stays closed until you log out and back in.
-- In System Settings → Keyboard → Virtual Keyboard, you can switch between vboard-rs and other on-screen keyboards. Choosing vboard-rs there also starts it again.
+KWin has one **virtual keyboard** slot (System Settings → Keyboard → Virtual Keyboard). On-screen keyboards use it, and so do input methods such as Fcitx5 and IBus. vboard-rs works best in that slot, but it doesn't need it:
 
-You can also start `vboard-rs` by hand, without KWin. It then types everything as key presses.
+- **If the slot is empty** (None), still has your distribution's default, or already has vboard-rs, `install.sh` puts vboard-rs there. KWin then starts vboard-rs when you log in and restarts it if it crashes. After `vboard-rs --quit`, it stays closed until you log out and back in.
+- **If you chose something else for the slot**, such as Fcitx5 or Maliit, `install.sh` leaves it alone. vboard-rs then starts at login from `~/.config/autostart` and types everything as key presses.
+- To keep the slot free even when it's empty, run `./install/install.sh --no-input-method`.
+
+What you lose without the slot: vboard-rs can't tell when you are in a password field, so it doesn't pause learning there (it learns only dictionary words, but a password made of words could be learned). It also can't tell when you move to another text field, so a suggestion can carry over from the last one. Everything else works the same.
+
+You can change this later in System Settings → Keyboard → Virtual Keyboard: choose vboard-rs to put it in the slot, or choose something else to give the slot back. If you give it back, run `install.sh` again so that vboard-rs still starts at login.
 
 #### Only if key presses don't work
 
@@ -116,7 +120,7 @@ The keys work right away, without logging out.
 ### Uninstalling
 
 ```sh
-./install/install.sh --uninstall                # stops and removes vboard-rs, gives KWin's input method back
+./install/install.sh --uninstall                # stops and removes vboard-rs; empties the virtual keyboard slot if vboard-rs was in it
 sudo ./install/install.sh --system --uninstall  # removes the uinput rule, if you installed it
 ```
 
