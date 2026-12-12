@@ -51,7 +51,9 @@ If a monitor change leaves the keyboard off the screen, it moves back onto the s
 
 ## Installing
 
-You need KDE Plasma 6 (KWin 6).
+You need **KDE Plasma 6 in a Wayland session** (the default since Plasma 6.0). To check, open System Settings → About this System, or run `kinfo` in a terminal: **KDE Plasma Version** should start with 6, and **Graphics Platform** should say Wayland.
+
+Tested on Fedora 45 (KDE Plasma Desktop), openSUSE Tumbleweed, Arch Linux and Kubuntu 26.04, with Plasma 6.6 to 6.8. Other distributions with Plasma 6 on Wayland should work too. Plasma 5 (for example Kubuntu 24.04) is not supported.
 
 ### From a release (no Rust needed)
 
@@ -61,7 +63,7 @@ Each [release](../../releases) has an x86_64 tarball with a ready-made binary. U
 ./install/install.sh   # installs to ~/.local and sets vboard-rs as KWin's input method
 ```
 
-The binary needs glibc 2.43 or newer: for example Fedora 44, Ubuntu or Kubuntu 26.04, or Arch. On older systems, build from source.
+The binary needs glibc 2.43 or newer: for example Fedora 44 or newer, Ubuntu or Kubuntu 26.04, openSUSE Tumbleweed, or Arch. On older systems, build from source.
 
 ### From source
 
@@ -70,8 +72,11 @@ Building needs Rust 1.89 or newer, a C compiler (Rust uses it to link the progra
 ```sh
 sudo dnf install cargo pkgconf-pkg-config libxkbcommon-devel     # Fedora
 sudo apt install cargo pkg-config libxkbcommon-dev               # Ubuntu / Debian
+sudo zypper install cargo gcc pkgconf-pkg-config libxkbcommon-devel   # openSUSE
 sudo pacman -S --needed rust base-devel libxkbcommon            # Arch
 ```
+
+Debian 13's packaged Rust (1.85) is too old. A newer one is in `trixie-backports`, or you can install Rust with [rustup](https://rustup.rs).
 
 Then run the same command in the source folder. `install.sh` builds the program first.
 
