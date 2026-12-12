@@ -1,4 +1,4 @@
-//! vboard-rs: a small, mouse-driven on-screen keyboard for KDE Plasma (Wayland).
+//! vboard-rs: a small on-screen keyboard for KDE Plasma (Wayland), for mouse and touch.
 
 mod app;
 mod config;

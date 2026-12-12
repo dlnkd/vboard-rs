@@ -76,7 +76,7 @@ install -Dm 0644 /dev/stdin "$desktop" <<DESKTOP
 [Desktop Entry]
 Type=Application
 Name=vboard-rs
-Comment=Mouse-driven on-screen keyboard
+Comment=On-screen keyboard for mouse and touch
 Exec=$bin_dest --show
 Icon=input-keyboard-virtual
 Categories=Utility;Accessibility;

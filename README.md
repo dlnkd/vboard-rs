@@ -2,7 +2,7 @@
 
 A small, fast on-screen keyboard for **KDE Plasma on Wayland**, written in Rust.
 
-It is designed to be used with a **mouse**. If you use a touch screen, your feedback is welcome: please [open an issue](../../issues).
+It works with a **mouse** or a **touch screen**. It was designed for a mouse, and touch support is new, so feedback from touch screen users is welcome: please [open an issue](../../issues).
 
 It was inspired by [vboard](https://github.com/archisman-panigrahi/vboard), but it is a separate program.
 
@@ -40,6 +40,8 @@ It was inspired by [vboard](https://github.com/archisman-panigrahi/vboard), but 
 | Use another monitor | The keyboard opens on the monitor with the pointer, and can't be dragged to another one. Hide it, move the pointer to the other monitor, and show it again. |
 | Change the theme | Open **Theme** in the tray menu: Dark (default), Light, or Follow system (follows KDE's light or dark setting). |
 | Show the function row (F1–F12, Home, End, Del) | Turn on **Function row** in the tray menu (off by default). The other rows get smaller to make room. |
+
+**On a touch screen,** a tap works like a left-click, a long press like a long press, and dragging with a finger like dragging with the left button. There is no right-click, so arm Shift (long-press it) to type a shifted character. One finger is followed at a time.
 
 Settings are saved in `~/.config/vboard-rs/config`: position, size, opacity, suggestions, function row, theme, and whether the keyboard was showing. If it was showing when you logged out, it shows again at login. It always shows the first time it runs.
 

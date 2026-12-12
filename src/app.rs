@@ -18,7 +18,7 @@ use smithay_client_toolkit::{
         client::{
             backend::ObjectData,
             globals::registry_queue_init,
-            protocol::{wl_callback, wl_keyboard, wl_output, wl_pointer, wl_seat, wl_shm, wl_surface},
+            protocol::{wl_callback, wl_keyboard, wl_output, wl_pointer, wl_seat, wl_shm, wl_surface, wl_touch},
             Connection, QueueHandle,
         },
         protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::{Shape, WpCursorShapeDeviceV1},
@@ -29,6 +29,7 @@ use smithay_client_toolkit::{
         relative_pointer::{RelativeMotionEvent, RelativePointerHandler, RelativePointerState},
         keyboard::{KeyEvent, KeyboardHandler, Keymap, Keysym, Modifiers, RawModifiers},
         pointer::{cursor_shape::CursorShapeManager, PointerEvent, PointerEventKind, PointerHandler},
+        touch::TouchHandler,
         Capability, SeatHandler, SeatState,
     },
     shell::{
@@ -157,6 +158,10 @@ pub struct App {
     dirty: bool,
 
     pointer: Option<wl_pointer::WlPointer>,
+    touch: Option<wl_touch::WlTouch>,
+    /// The finger on the keyboard, if any. Only one is followed at a time;
+    /// other fingers are ignored until it lifts.
+    finger: Option<i32>,
     pointer_serial: u32,
     relative_state: RelativePointerState,
     relative_pointer: Option<ZwpRelativePointerV1>,
@@ -406,6 +411,8 @@ pub fn run(mode: Mode) -> bool {
         frame_pending: false,
         dirty: false,
         pointer: None,
+        touch: None,
+        finger: None,
         pointer_serial: 0,
         relative_state: RelativePointerState::bind(&globals, &qh),
         relative_pointer: None,
@@ -1138,7 +1145,8 @@ impl App {
 
     fn start_move(&mut self) {
         self.stop_repeat();
-        self.drag = Some(if self.pointer_is_mouse() {
+        // A finger sends no relative motion, even if the mouse moved a moment ago.
+        self.drag = Some(if self.finger.is_none() && self.pointer_is_mouse() {
             Drag::Move { offset: (0.0, 0.0), start_margin: (self.config.x, self.config.y) }
         } else {
             Drag::MoveAbsolute { grab: self.pointer_pos }
@@ -1150,6 +1158,22 @@ impl App {
         if let Some((token, r, i)) = self.hold.take() {
             self.loop_handle.remove(token);
             self.perform_key(r, i, false);
+        }
+        self.stop_repeat();
+        if self.drag.take().is_some() {
+            self.config_dirty = true;
+        }
+        self.pressed = None;
+        self.dirty = true;
+    }
+
+    /// End a finger's press without the click a release would make.
+    fn touch_cancel(&mut self) {
+        if self.finger.take().is_none() {
+            return;
+        }
+        if let Some((token, ..)) = self.hold.take() {
+            self.loop_handle.remove(token);
         }
         self.stop_repeat();
         if self.drag.take().is_some() {
@@ -1181,7 +1205,8 @@ impl App {
             }
             return;
         }
-        if self.drag.is_some() {
+        // No hover for a finger: it's only there while pressing.
+        if self.drag.is_some() || self.finger.is_some() {
             return;
         }
         let hover = self.hit(self.pointer_pos);
@@ -1334,6 +1359,9 @@ impl SeatHandler for App {
             self.relative_pointer = self.relative_state.get_relative_pointer(&pointer, qh).ok();
             self.pointer = Some(pointer);
         }
+        if capability == Capability::Touch && self.touch.is_none() {
+            self.touch = self.seat_state.get_touch(qh, &seat).ok();
+        }
     }
     fn remove_capability(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat, capability: Capability) {
         if capability == Capability::Keyboard
@@ -1355,6 +1383,12 @@ impl SeatHandler for App {
             if let Some(relative) = self.relative_pointer.take() {
                 relative.destroy();
             }
+        }
+        if capability == Capability::Touch {
+            if let Some(touch) = self.touch.take() {
+                touch.release();
+            }
+            self.touch_cancel();
         }
     }
     fn remove_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
@@ -1416,6 +1450,44 @@ impl PointerHandler for App {
                 PointerEventKind::Axis { .. } => {}
             }
         }
+    }
+}
+
+/// A finger works like the left mouse button: a tap is a click, a long press
+/// is a long press, and dragging the grip or empty space moves the keyboard.
+impl TouchHandler for App {
+    fn down(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_touch::WlTouch, _: u32, _: u32, surface: wl_surface::WlSurface, id: i32, position: (f64, f64)) {
+        let ours = self.layer.as_ref().is_some_and(|l| *l.wl_surface() == surface);
+        if !ours || self.finger.is_some() || self.pressed.is_some() || self.drag.is_some() {
+            return;
+        }
+        self.finger = Some(id);
+        self.hover = None;
+        self.pointer_pos = position;
+        self.on_press(BTN_LEFT);
+    }
+
+    fn up(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_touch::WlTouch, _: u32, _: u32, id: i32) {
+        if self.finger == Some(id) {
+            self.on_release();
+            self.finger = None;
+        }
+    }
+
+    fn motion(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_touch::WlTouch, _: u32, id: i32, position: (f64, f64)) {
+        if self.finger == Some(id) {
+            self.pointer_pos = position;
+            self.on_motion();
+        }
+    }
+
+    fn shape(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_touch::WlTouch, _: i32, _: f64, _: f64) {}
+
+    fn orientation(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_touch::WlTouch, _: i32, _: f64) {}
+
+    /// KWin took the touch (a gesture, say): end the press without typing.
+    fn cancel(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_touch::WlTouch) {
+        self.touch_cancel();
     }
 }
 
