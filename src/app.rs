@@ -449,7 +449,7 @@ pub fn run(mode: Mode) -> bool {
         // silently wouldn't, and the log is somewhere nobody looks.
         kde::notify(
             "vboard-rs can't send key presses",
-            "Enter, Backspace, arrows, Tab, Esc and shortcuts won't work. Run: sudo ./install/install.sh --system. They start working right after; no need to log out.",
+            "KWin didn't allow its fake-input protocol and /dev/uinput isn't accessible, so Enter, Backspace, arrows, Tab, Esc and shortcuts won't work. In the vboard-rs folder, run: sudo ./install/install.sh --system. The keys work right after, without logging out.",
         );
     }
 

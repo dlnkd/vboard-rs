@@ -132,10 +132,10 @@ Your settings and learned words are kept. To remove them too, delete `~/.config/
 
 ## Credits
 
-- `data/words.txt` comes from [FrequencyWords](https://github.com/hermitdave/FrequencyWords) by Hermit Dave (the English 50k list, made from OpenSubtitles). It is licensed **CC BY-SA 4.0**. It was filtered against the Hunspell en_US dictionary, and common contractions were added.
-- `data/next.txt` was made from the English sentences of [Tatoeba](https://tatoeba.org), licensed **CC BY 2.0 FR**. It lists the words that most often come after each word. Proper nouns were left out (Tatoeba uses "Tom" and "Mary" in many sentences), except days, months and languages. `tools/build_next.py` rebuilds it from the [download](https://tatoeba.org/en/downloads).
+- `data/words.txt` comes from [FrequencyWords](https://github.com/hermitdave/FrequencyWords) by Hermit Dave (the English 50k list, made from OpenSubtitles). It is licensed **[CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/)**. It was filtered against the Hunspell en_US dictionary, and common contractions were added.
+- `data/next.txt` was made from the English sentences of [Tatoeba](https://tatoeba.org), licensed **[CC BY 2.0 FR](https://creativecommons.org/licenses/by/2.0/fr/deed.en)**. It lists the words that most often come after each word. Proper nouns were left out (Tatoeba uses "Tom" and "Mary" in many sentences), except days, months and languages. `tools/build_next.py` rebuilds it from the [download](https://tatoeba.org/en/downloads).
 - Inspired by [vboard](https://github.com/archisman-panigrahi/vboard) by mdev588 and Archisman Panigrahi. No code from it is used.
 
 ## License
 
-The code is licensed under the [MIT License](LICENSE). The data files keep their own licenses: `data/words.txt` is CC BY-SA 4.0 and `data/next.txt` is CC BY 2.0 FR (see Credits).
+The code is licensed under the [MIT License](LICENSE). The data files keep their own licenses: `data/words.txt` is [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) and `data/next.txt` is [CC BY 2.0 FR](https://creativecommons.org/licenses/by/2.0/fr/deed.en) (see Credits).
